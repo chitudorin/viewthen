@@ -1,6 +1,8 @@
 services:
   postgres:
     image: postgres:16-alpine
+    ports:
+      - "127.0.0.1:5432:5432"
     environment:
       POSTGRES_USER: viewthen
       POSTGRES_PASSWORD: viewthen
@@ -32,14 +34,14 @@ services:
       APP_BASE_URL: ${APP_BASE_URL:-http://localhost:8080}
       PORT: ${PORT:-8080}
       SESSION_SECRET: ${SESSION_SECRET:-dev-session-secret-change-in-production}
-      DATABASE_URL: ${DATABASE_URL:-postgres://viewthen:viewthen@postgres:5432/viewthen?sslmode=disable}
+      DATABASE_URL: ${DOCKER_DATABASE_URL:-postgres://viewthen:viewthen@postgres:5432/viewthen?sslmode=disable}
       YOUTUBE_API_KEY: ${YOUTUBE_API_KEY:-}
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
       GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
       MAIL_PROVIDER: ${MAIL_PROVIDER:-smtp}
       MAIL_FROM: ${MAIL_FROM:-noreply@viewthen.local}
-      SMTP_HOST: ${SMTP_HOST:-mailpit}
-      SMTP_PORT: ${SMTP_PORT:-1025}
+      SMTP_HOST: ${DOCKER_SMTP_HOST:-mailpit}
+      SMTP_PORT: ${DOCKER_SMTP_PORT:-1025}
       SMTP_USER: ${SMTP_USER:-}
       SMTP_PASS: ${SMTP_PASS:-}
       AWS_REGION: ${AWS_REGION:-}
