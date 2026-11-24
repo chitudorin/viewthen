@@ -1,0 +1,327 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/chitudorin/viewthen/internal/timeproj"
+)
+
+// FeedVideo represents a video joined with channel metadata and per-user watch state.
+type FeedVideo struct {
+	ID                  string
+	ChannelID           string
+	ChannelTitle        string
+	ChannelThumbnailURL string
+	Title               string
+	PublishedAt         time.Time
+	PublishedYear       int16
+	PublishedMonth      int16
+	PublishedDay        int16
+	DurationSeconds     int
+	Definition          string
+	HasCaptions         bool
+	ViewCount           int64
+	IsTrendingPick      bool
+	Watched             bool
+	Hidden              bool
+	InWatchLater        bool
+}
+
+// FeedQuery configures ListUserFeedVideos.
+type FeedQuery struct {
+	UserID      int64
+	StartUTC    time.Time
+	EndUTC      time.Time
+	ChannelCap  int
+	Filter      string // "all" (default), "unwatched", "watch-later"
+	ChannelID   string
+	SearchQuery string
+	Limit       int
+}
+
+// ListPublicTrendingVideos returns public videos for the given era year ordered by
+// curated trending pick, view count, and publish timestamp.
+func (s *Store) ListPublicTrendingVideos(ctx context.Context, year int, limit int) ([]FeedVideo, error) {
+	if year < timeproj.MinYear || year > timeproj.MaxYear {
+		return nil, fmt.Errorf("list public trending videos: invalid year %d", year)
+	}
+	if limit <= 0 {
+		limit = 16
+	}
+
+	rows, err := s.pool.Query(ctx, `
+		SELECT
+			v.id,
+			v.channel_id,
+			c.title,
+			c.thumbnail_url,
+			v.title,
+			v.published_at,
+			v.published_year,
+			v.published_month,
+			v.published_day,
+			v.duration_seconds,
+			v.definition,
+			v.has_captions,
+			v.view_count,
+			v.is_trending_pick
+		FROM videos v
+		JOIN channels c ON c.id = v.channel_id
+		WHERE v.published_year = $1
+		ORDER BY v.is_trending_pick DESC, v.view_count DESC, v.published_at DESC, v.id ASC
+		LIMIT $2
+	`, int16(year), limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []FeedVideo
+	for rows.Next() {
+		var fv FeedVideo
+		if err := rows.Scan(
+			&fv.ID,
+			&fv.ChannelID,
+			&fv.ChannelTitle,
+			&fv.ChannelThumbnailURL,
+			&fv.Title,
+			&fv.PublishedAt,
+			&fv.PublishedYear,
+			&fv.PublishedMonth,
+			&fv.PublishedDay,
+			&fv.DurationSeconds,
+			&fv.Definition,
+			&fv.HasCaptions,
+			&fv.ViewCount,
+			&fv.IsTrendingPick,
+		); err != nil {
+			return nil, err
+		}
+		out = append(out, fv)
+	}
+	return out, rows.Err()
+}
+
+// ListPopularSeedChannels returns curated seed channels ordered by subscriber and video counts.
+func (s *Store) ListPopularSeedChannels(ctx context.Context, limit int) ([]Channel, error) {
+	if limit <= 0 {
+		limit = 8
+	}
+
+	rows, err := s.pool.Query(ctx, `
+		SELECT `+channelSelectCols+`
+		FROM channels
+		WHERE is_curated_seed = TRUE
+		ORDER BY subscriber_count DESC, video_count DESC, id ASC
+		LIMIT $1
+	`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []Channel
+	for rows.Next() {
+		c, err := scanChannel(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+// ListUserFeedVideos returns chronological uploads for a user's 7-day projected window
+// or their Watch Later queue, respecting ChannelCapForUser and excluding hidden videos.
+func (s *Store) ListUserFeedVideos(ctx context.Context, q FeedQuery) ([]FeedVideo, error) {
+	if q.UserID <= 0 {
+		return nil, errors.New("list user feed videos: valid user_id is required")
+	}
+
+	filter := strings.ToLower(strings.TrimSpace(q.Filter))
+	if filter == "" {
+		filter = "all"
+	}
+
+	searchPattern := ""
+	if trimmed := strings.TrimSpace(q.SearchQuery); trimmed != "" {
+		searchPattern = "%" + escapeILIKE(trimmed) + "%"
+	}
+	channelID := strings.TrimSpace(q.ChannelID)
+
+	var sqlQuery string
+	var args []any
+
+	if filter == "watch-later" {
+		args = []any{q.UserID, channelID, searchPattern}
+		sqlQuery = `
+			SELECT
+				v.id,
+				v.channel_id,
+				c.title,
+				c.thumbnail_url,
+				v.title,
+				v.published_at,
+				v.published_year,
+				v.published_month,
+				v.published_day,
+				v.duration_seconds,
+				v.definition,
+				v.has_captions,
+				v.view_count,
+				v.is_trending_pick,
+				COALESCE(ws.watched, FALSE) AS watched,
+				COALESCE(ws.hidden, FALSE) AS hidden,
+				TRUE AS in_watch_later
+			FROM watch_later wl
+			JOIN videos v ON v.id = wl.video_id
+			JOIN channels c ON c.id = v.channel_id
+			LEFT JOIN watch_state ws ON ws.user_id = $1 AND ws.video_id = v.id
+			WHERE wl.user_id = $1
+			  AND COALESCE(ws.hidden, FALSE) = FALSE
+			  AND ($2 = '' OR v.channel_id = $2)
+			  AND ($3 = '' OR v.title ILIKE $3 ESCAPE '\' OR c.title ILIKE $3 ESCAPE '\')
+			ORDER BY wl.created_at DESC, v.published_at DESC, v.id ASC
+		`
+		if q.Limit > 0 {
+			args = append(args, q.Limit)
+			sqlQuery += fmt.Sprintf(" LIMIT $%d", len(args))
+		}
+	} else {
+		unwatchedOnly := filter == "unwatched"
+		useStart := !q.StartUTC.IsZero()
+		useEnd := !q.EndUTC.IsZero()
+
+		capClause := ""
+		args = []any{
+			q.UserID,
+			useStart,
+			q.StartUTC.UTC(),
+			useEnd,
+			q.EndUTC.UTC(),
+			unwatchedOnly,
+			channelID,
+			searchPattern,
+		}
+		if q.ChannelCap > 0 {
+			args = append(args, q.ChannelCap)
+			capClause = fmt.Sprintf(" LIMIT $%d", len(args))
+		}
+
+		limitClause := ""
+		if q.Limit > 0 {
+			args = append(args, q.Limit)
+			limitClause = fmt.Sprintf(" LIMIT $%d", len(args))
+		}
+
+		sqlQuery = `
+			WITH capped_subs AS (
+				SELECT us.channel_id
+				FROM user_subscriptions us
+				WHERE us.user_id = $1
+				ORDER BY us.created_at ASC, us.channel_id ASC` + capClause + `
+			)
+			SELECT
+				v.id,
+				v.channel_id,
+				c.title,
+				c.thumbnail_url,
+				v.title,
+				v.published_at,
+				v.published_year,
+				v.published_month,
+				v.published_day,
+				v.duration_seconds,
+				v.definition,
+				v.has_captions,
+				v.view_count,
+				v.is_trending_pick,
+				COALESCE(ws.watched, FALSE) AS watched,
+				COALESCE(ws.hidden, FALSE) AS hidden,
+				(wl.video_id IS NOT NULL) AS in_watch_later
+			FROM capped_subs cs
+			JOIN videos v ON v.channel_id = cs.channel_id
+			JOIN channels c ON c.id = v.channel_id
+			LEFT JOIN watch_state ws ON ws.user_id = $1 AND ws.video_id = v.id
+			LEFT JOIN watch_later wl ON wl.user_id = $1 AND wl.video_id = v.id
+			WHERE COALESCE(ws.hidden, FALSE) = FALSE
+			  AND (NOT $2 OR v.published_at >= $3)
+			  AND (NOT $4 OR v.published_at <= $5)
+			  AND (NOT $6 OR COALESCE(ws.watched, FALSE) = FALSE)
+			  AND ($7 = '' OR v.channel_id = $7)
+			  AND ($8 = '' OR v.title ILIKE $8 ESCAPE '\' OR c.title ILIKE $8 ESCAPE '\')
+			ORDER BY v.published_at DESC, v.id ASC` + limitClause
+	}
+
+	rows, err := s.pool.Query(ctx, sqlQuery, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []FeedVideo
+	for rows.Next() {
+		var fv FeedVideo
+		if err := rows.Scan(
+			&fv.ID,
+			&fv.ChannelID,
+			&fv.ChannelTitle,
+			&fv.ChannelThumbnailURL,
+			&fv.Title,
+			&fv.PublishedAt,
+			&fv.PublishedYear,
+			&fv.PublishedMonth,
+			&fv.PublishedDay,
+			&fv.DurationSeconds,
+			&fv.Definition,
+			&fv.HasCaptions,
+			&fv.ViewCount,
+			&fv.IsTrendingPick,
+			&fv.Watched,
+			&fv.Hidden,
+			&fv.InWatchLater,
+		); err != nil {
+			return nil, err
+		}
+		out = append(out, fv)
+	}
+	return out, rows.Err()
+}
+
+// CountUserWatchLater returns the number of non-hidden videos in the user's Watch Later queue.
+func (s *Store) CountUserWatchLater(ctx context.Context, userID int64) (int, error) {
+	var count int
+	err := s.pool.QueryRow(ctx, `
+		SELECT COUNT(*)
+		FROM watch_later wl
+		LEFT JOIN watch_state ws ON ws.user_id = wl.user_id AND ws.video_id = wl.video_id
+		WHERE wl.user_id = $1
+		  AND COALESCE(ws.hidden, FALSE) = FALSE
+	`, userID).Scan(&count)
+	return count, err
+}
+
+// UpdateUserYear updates the user's selected replay year (2009..2016).
+func (s *Store) UpdateUserYear(ctx context.Context, userID int64, year int16) (User, error) {
+	if year < timeproj.MinYear || year > timeproj.MaxYear {
+		return User{}, fmt.Errorf("update user year: year %d out of range [%d, %d]", year, timeproj.MinYear, timeproj.MaxYear)
+	}
+	row := s.pool.QueryRow(ctx, `
+		UPDATE users
+		SET selected_year = $2,
+			updated_at = NOW()
+		WHERE id = $1
+		RETURNING `+userSelectCols,
+		userID, year,
+	)
+	return scanUser(row)
+}
+
+func escapeILIKE(s string) string {
+	r := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+	return r.Replace(s)
+}
