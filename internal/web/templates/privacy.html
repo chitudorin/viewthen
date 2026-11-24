@@ -1,0 +1,27 @@
+{{define "guide"}}
+<div class="guide-section">
+  <ul class="guide-list">
+    <li><a href="/" class="guide-item"><span class="guide-label">Home</span></a></li>
+    <li><a href="/privacy" class="guide-item is-active"><span class="guide-label">Privacy</span></a></li>
+    <li><a href="/terms" class="guide-item"><span class="guide-label">Terms</span></a></li>
+  </ul>
+</div>
+{{end}}
+
+{{define "content"}}
+<article class="yt-card vt-page-card vt-legal-doc">
+  <div class="vt-page-head">
+    <h1>Privacy Policy</h1>
+  </div>
+  <div class="vt-page-section">
+    <p>ViewThen helps you browse YouTube uploads chronologically from 2009 to 2016. ViewThen is not affiliated with YouTube.</p>
+    <h2>Account &amp; Google Sign-In</h2>
+    <p>When you sign in with Google, ViewThen requests only basic profile scopes (<code>openid</code>, <code>email</code>, and <code>profile</code>) to identify your account and send daily email digests if you enable them. ViewThen never requests YouTube OAuth write scopes.</p>
+    <p>Use of Google Sign-In and YouTube data is subject to the <a href="https://policies.google.com/privacy" target="_blank" rel="noopener">Google Privacy Policy</a> and the <a href="https://www.youtube.com/t/terms" target="_blank" rel="noopener">YouTube Terms of Service</a>.</p>
+    <h2>YouTube API Data &amp; 30-Day Cache</h2>
+    <p>ViewThen caches public YouTube channel and video metadata via YouTube API Services for up to 30 days on a rolling basis and purges unsubscribed stale channel data automatically.</p>
+    <h2>Subscriptions &amp; Private RSS</h2>
+    <p>Uploaded <code>subscriptions.csv</code> files are parsed to extract channel IDs for your subscription list. Each account receives a secret private RSS token; keep your RSS URL private.</p>
+  </div>
+</article>
+{{end}}

@@ -1,0 +1,34 @@
+{{define "layout"}}<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="csrf-token" content="{{.CSRFToken}}" />
+  <title>{{.Title}}</title>
+  <link rel="icon" type="image/svg+xml" href="/static/favicon.svg" />
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Roboto+Condensed:wght@700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body data-page="{{.Page}}">
+  <div id="spf-progress-bar" aria-hidden="true"></div>
+  {{template "masthead" .}}
+  <div id="page-container">
+    <aside id="guide" aria-label="Guide">
+      {{block "guide" .}}{{end}}
+    </aside>
+    <main id="content">
+      {{block "content" .}}{{end}}
+      {{template "footer" .}}
+    </main>
+  </div>
+  <div id="email-modal-backdrop" class="modal-backdrop" hidden></div>
+  <div id="csv-modal-backdrop" class="modal-backdrop" hidden></div>
+  <div id="swap-modal-backdrop" class="modal-backdrop" hidden></div>
+  <div id="yt-toast" class="yt-toast" hidden></div>
+  <script src="/static/app.js"></script>
+</body>
+</html>
+{{end}}

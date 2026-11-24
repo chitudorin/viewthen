@@ -1,0 +1,122 @@
+{{define "guide"}}
+<div class="guide-section">
+  <ul class="guide-list">
+    <li>
+      <a href="/subscriptions" class="guide-item">
+        <span class="guide-label">My Subscriptions</span>
+      </a>
+    </li>
+    <li>
+      <a href="/settings" class="guide-item is-active">
+        <span class="guide-label">Settings</span>
+      </a>
+    </li>
+    <li>
+      <a href="/?view=home" class="guide-item">
+        <span class="guide-label">Trending</span>
+      </a>
+    </li>
+  </ul>
+</div>
+{{end}}
+
+{{define "content"}}
+<section class="yt-card vt-page-card">
+  <div class="vt-page-head">
+    <h1>Settings</h1>
+    <span class="yt-badge{{if .IsPro}} yt-badge-blue{{end}}">{{.PlanLabel}}</span>
+  </div>
+
+  <div class="vt-page-section">
+    {{if .Saved}}
+    <div class="vt-notice">Settings saved.</div>
+    {{end}}
+    {{if .ErrorMsg}}
+    <div class="vt-notice vt-notice-warn">{{.ErrorMsg}}</div>
+    {{end}}
+
+    <h2>Feed &amp; Digest Preferences</h2>
+    <form method="post" action="/settings">
+      <input type="hidden" name="csrf_token" value="{{.CSRFToken}}" />
+
+      <div class="vt-form-row">
+        <label class="vt-form-label" for="settings-year">Replay Year</label>
+        <select id="settings-year" name="selected_year" class="vt-form-control">
+          {{range .Years}}
+          <option value="{{.}}"{{if eq . $.SelectedYear}} selected{{end}}>{{.}}</option>
+          {{end}}
+        </select>
+      </div>
+
+      <div class="vt-form-row">
+        <label class="vt-form-label" for="settings-tz">Timezone</label>
+        <select id="settings-tz" name="timezone" class="vt-form-control">
+          {{range .Timezones}}
+          <option value="{{.}}"{{if eq . $.CurrentTimezone}} selected{{end}}>{{.}}</option>
+          {{end}}
+        </select>
+      </div>
+
+      <div class="vt-form-row">
+        <label class="vt-form-label">Daily Email Digest</label>
+        {{if .CanUseDigest}}
+        <label class="vt-form-check">
+          <input type="checkbox" name="digest_enabled" value="1"{{if .DigestEnabled}} checked{{end}} />
+          <span>Send daily email digest</span>
+        </label>
+        <label class="vt-form-label" for="settings-digest-hour" style="margin-top:6px;">Delivery hour (0-23)</label>
+        <select id="settings-digest-hour" name="digest_hour" class="vt-form-control">
+          {{range .Hours}}
+          <option value="{{.}}"{{if eq . $.DigestHour}} selected{{end}}>{{printf "%02d:00" .}}</option>
+          {{end}}
+        </select>
+        {{else}}
+        <p class="side-sub-note" style="margin:2px 0;">Daily email digest is a Pro feature ($24/year, up to 500 channels).</p>
+        {{end}}
+      </div>
+
+      <button type="submit" class="yt-btn yt-btn-primary">Save settings</button>
+    </form>
+  </div>
+
+  {{if .SelfHosted}}
+  <div class="vt-page-section">
+    <h2>Self-Hosted Plan</h2>
+    <p class="side-sub-note" style="margin-top:0;">Current plan: <strong>{{.PlanLabel}}</strong></p>
+    <form method="post" action="/settings/plan">
+      <input type="hidden" name="csrf_token" value="{{.CSRFToken}}" />
+      <input type="hidden" name="plan" value="{{if .IsPro}}free{{else}}pro{{end}}" />
+      <button type="submit" class="yt-btn yt-btn-default">Switch to {{if .IsPro}}Free{{else}}Pro{{end}}</button>
+    </form>
+  </div>
+  {{end}}
+
+  <div class="vt-page-section">
+    <h2>Private RSS Feed</h2>
+    <div class="rss-copy-row" style="max-width:520px;">
+      <input type="text" class="rss-input" id="settings-rss-input" readonly value="{{.RSSURL}}" aria-label="Private RSS URL" />
+      <button type="button" class="yt-btn yt-btn-default yt-btn-sm" id="settings-copy-rss-btn" style="border-radius:0 2px 2px 0;">Copy</button>
+    </div>
+  </div>
+
+  <div class="vt-page-section">
+    <h2>Subscribed Channels ({{len .Subscriptions}}{{if gt .ChannelCap 0}} / {{.ChannelCap}}{{end}})</h2>
+    {{if .Subscriptions}}
+    <ul class="vt-sub-list">
+      {{range .Subscriptions}}
+      <li class="vt-sub-row">
+        <div class="vt-sub-row-left">
+          {{if .ThumbnailURL}}<img class="guide-avatar" src="{{.ThumbnailURL}}" alt="" loading="lazy" />{{else}}<span class="guide-avatar"></span>{{end}}
+          <a href="{{.FilterHref}}">{{if .Title}}{{.Title}}{{else}}{{.ID}}{{end}}</a>
+          <span class="yt-meta-line">{{.IndexStatus}}</span>
+        </div>
+        <button type="button" class="yt-btn yt-btn-default yt-btn-sm js-unsub-btn" data-channel-id="{{.ID}}">Unsubscribe</button>
+      </li>
+      {{end}}
+    </ul>
+    {{else}}
+    <p class="side-sub-note" style="margin:0;">You have no subscribed channels yet.</p>
+    {{end}}
+  </div>
+</section>
+{{end}}
