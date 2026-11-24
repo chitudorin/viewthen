@@ -4,8 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-
-	"github.com/jackc/pgx/v5"
 )
 
 // ErrChannelCapReached indicates a user has reached their subscription limit.
@@ -179,9 +177,6 @@ func (s *Store) ToggleWatchLater(ctx context.Context, userID int64, videoID stri
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO watch_later (user_id, video_id) VALUES ($1, $2)
 	`, userID, videoID); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return false, ErrNotFound
-		}
 		return false, err
 	}
 

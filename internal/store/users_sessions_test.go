@@ -115,6 +115,35 @@ func TestUsersRepository(t *testing.T) {
 	if _, err := s.GetUserByID(ctx, 999999); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("expected ErrNotFound, got %v", err)
 	}
+
+	// Conflicting google_sub for existing email returns ErrAccountConflict.
+	if _, err := s.UpsertGoogleUser(ctx, UpsertGoogleUserParams{
+		GoogleSub:   "sub-different",
+		Email:       "alice+new@example.com",
+		DisplayName: "Imposter",
+	}); !errors.Is(err, ErrAccountConflict) {
+		t.Fatalf("expected ErrAccountConflict for conflicting google_sub, got %v", err)
+	}
+
+	// Local user (NULL google_sub) can later be linked to a Google sub.
+	localUser, err := s.UpsertGoogleUser(ctx, UpsertGoogleUserParams{
+		Email:       "local@example.com",
+		DisplayName: "Local",
+	})
+	if err != nil {
+		t.Fatalf("UpsertGoogleUser local create failed: %v", err)
+	}
+	linkedUser, err := s.UpsertGoogleUser(ctx, UpsertGoogleUserParams{
+		GoogleSub:   "sub-local-linked",
+		Email:       "local@example.com",
+		DisplayName: "Local Linked",
+	})
+	if err != nil {
+		t.Fatalf("UpsertGoogleUser link local user failed: %v", err)
+	}
+	if linkedUser.ID != localUser.ID || linkedUser.GoogleSub != "sub-local-linked" {
+		t.Fatalf("unexpected linked user: got %+v, want ID=%d GoogleSub=sub-local-linked", linkedUser, localUser.ID)
+	}
 }
 
 func TestSessionsRepository(t *testing.T) {

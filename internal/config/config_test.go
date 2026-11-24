@@ -131,6 +131,48 @@ MAX_BACKFILL_PAGES=50
 	}
 }
 
+func TestLoadAndValidateGoogleOAuthTrimming(t *testing.T) {
+	clearConfigEnv(t)
+
+	t.Setenv("GOOGLE_CLIENT_ID", "  client-id-123  ")
+	t.Setenv("GOOGLE_CLIENT_SECRET", " \tclient-secret-456\n ")
+
+	missingEnv := filepath.Join(t.TempDir(), "does-not-exist.env")
+	cfg, err := Load(missingEnv)
+	if err != nil {
+		t.Fatalf("Load() unexpected error: %v", err)
+	}
+	if cfg.GoogleClientID != "client-id-123" {
+		t.Errorf("GoogleClientID = %q, want %q", cfg.GoogleClientID, "client-id-123")
+	}
+	if cfg.GoogleClientSecret != "client-secret-456" {
+		t.Errorf("GoogleClientSecret = %q, want %q", cfg.GoogleClientSecret, "client-secret-456")
+	}
+
+	t.Setenv("GOOGLE_CLIENT_ID", "   ")
+	t.Setenv("GOOGLE_CLIENT_SECRET", "   ")
+	cfg, err = Load(missingEnv)
+	if err != nil {
+		t.Fatalf("Load() whitespace-only unexpected error: %v", err)
+	}
+	if cfg.GoogleClientID != "" || cfg.GoogleClientSecret != "" {
+		t.Errorf("expected whitespace-only Google OAuth values to trim to empty, got (%q, %q)", cfg.GoogleClientID, cfg.GoogleClientSecret)
+	}
+
+	cfg.AppBaseURL = "https://viewthen.com"
+	cfg.Port = 8080
+	cfg.SessionSecret = "secret"
+	cfg.DatabaseURL = "postgres://viewthen:viewthen@localhost:5432/viewthen"
+	cfg.MaxBackfillPages = 200
+	cfg.MaxChannelVideos = 10000
+	cfg.DailyQuotaLimit = 10000
+	cfg.GoogleClientID = "   "
+	cfg.GoogleClientSecret = "secret-only"
+	if err := cfg.Validate("serve"); err == nil || !strings.Contains(err.Error(), "GOOGLE_CLIENT_ID") {
+		t.Fatalf("Validate(serve) = %v, want GOOGLE_CLIENT_ID parity error for whitespace-only ID", err)
+	}
+}
+
 func TestLoadParseErrors(t *testing.T) {
 	tests := []struct {
 		name    string
