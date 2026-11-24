@@ -1,0 +1,144 @@
+// Package timeproj projects real-world calendar dates onto the 2009-2016 YouTube era
+// and computes rolling 7-day feed windows and chronological day buckets.
+package timeproj
+
+import (
+	"strings"
+	"time"
+)
+
+const (
+	// MinYear is the earliest supported ViewThen target year.
+	MinYear = 2009
+	// MaxYear is the latest supported ViewThen target year.
+	MaxYear = 2016
+	// DefaultYear is the default target year for new users and zero-value fallbacks.
+	DefaultYear = 2013
+)
+
+// ProjectedDate holds a real-world calendar date projected into a target era year.
+type ProjectedDate struct {
+	Year          int
+	Month         time.Month
+	Day           int
+	DateLabel     string
+	MonthDayLabel string
+	StartUTC      time.Time
+	EndUTC        time.Time
+	LocalDate     time.Time
+}
+
+// Bucket represents a chronological group heading in the 7-day web feed.
+type Bucket struct {
+	Key   string
+	Label string
+}
+
+// ValidYear reports whether year is within [MinYear, MaxYear].
+func ValidYear(year int) bool {
+	return year >= MinYear && year <= MaxYear
+}
+
+// ClampYear clamps year into [MinYear, MaxYear].
+func ClampYear(year int) int {
+	if year < MinYear {
+		return MinYear
+	}
+	if year > MaxYear {
+		return MaxYear
+	}
+	return year
+}
+
+// ParseLocation parses an IANA timezone name, falling back to time.UTC if empty or invalid.
+func ParseLocation(tz string) *time.Location {
+	trimmed := strings.TrimSpace(tz)
+	if trimmed == "" {
+		return time.UTC
+	}
+	loc, err := time.LoadLocation(trimmed)
+	if err != nil || loc == nil {
+		return time.UTC
+	}
+	return loc
+}
+
+// ProjectDate projects the calendar month and day of now in loc onto targetYear.
+// If targetYear is 0, DefaultYear is used; otherwise targetYear is clamped to [MinYear, MaxYear].
+// February 29 maps to February 28 when targetYear is not a leap year.
+func ProjectDate(now time.Time, loc *time.Location, targetYear int) ProjectedDate {
+	if loc == nil {
+		loc = time.UTC
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	if targetYear == 0 {
+		targetYear = DefaultYear
+	} else {
+		targetYear = ClampYear(targetYear)
+	}
+
+	localNow := now.In(loc)
+	month := localNow.Month()
+	day := localNow.Day()
+	if month == time.February && day == 29 && !isLeapYear(targetYear) {
+		day = 28
+	}
+
+	localStart := time.Date(targetYear, month, day, 0, 0, 0, 0, loc)
+	localEnd := time.Date(targetYear, month, day, 23, 59, 59, 999999999, loc)
+
+	return ProjectedDate{
+		Year:          targetYear,
+		Month:         month,
+		Day:           day,
+		DateLabel:     localStart.Format("Jan 2, 2006"),
+		MonthDayLabel: localStart.Format("Jan 2"),
+		StartUTC:      localStart.UTC(),
+		EndUTC:        localEnd.UTC(),
+		LocalDate:     localStart,
+	}
+}
+
+// FeedWindow returns the 7-day rolling UTC window ending on projectedToday:
+// from (projectedToday - 6 days) 00:00:00 in loc through projectedToday 23:59:59.999999999 in loc.
+func FeedWindow(now time.Time, loc *time.Location, targetYear int) (startUTC, endUTC time.Time) {
+	today := ProjectDate(now, loc, targetYear)
+	startLocal := today.LocalDate.AddDate(0, 0, -6)
+	return startLocal.UTC(), today.EndUTC
+}
+
+// BucketForTime classifies videoPubAt into "today", "yesterday", or "earlier"
+// relative to the projected date of now in loc and targetYear.
+func BucketForTime(videoPubAt, now time.Time, loc *time.Location, targetYear int) Bucket {
+	if loc == nil {
+		loc = time.UTC
+	}
+	today := ProjectDate(now, loc, targetYear)
+	yesterday := today.LocalDate.AddDate(0, 0, -1)
+
+	vidLocal := videoPubAt.In(loc)
+	vy, vm, vd := vidLocal.Date()
+
+	if vy == today.LocalDate.Year() && vm == today.LocalDate.Month() && vd == today.LocalDate.Day() {
+		return Bucket{
+			Key:   "today",
+			Label: "Today \u2014 " + today.DateLabel,
+		}
+	}
+	if vy == yesterday.Year() && vm == yesterday.Month() && vd == yesterday.Day() {
+		return Bucket{
+			Key:   "yesterday",
+			Label: "Yesterday \u2014 " + yesterday.Format("Jan 2, 2006"),
+		}
+	}
+	return Bucket{
+		Key:   "earlier",
+		Label: "Earlier this week",
+	}
+}
+
+func isLeapYear(year int) bool {
+	return (year%4 == 0 && year%100 != 0) || year%400 == 0
+}
