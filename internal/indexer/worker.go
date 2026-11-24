@@ -252,7 +252,9 @@ func (w *Worker) processJob(ctx context.Context, job store.IndexJob) error {
 
 	for pagesFetched < w.cfg.MaxBackfillPages {
 		if err := ctx.Err(); err != nil {
-			_, _ = w.store.FailOrRequeueIndexJob(ctx, job.ID, err.Error(), w.cfg.MaxJobAttempts, 0)
+			requeueCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_, _ = w.store.FailOrRequeueIndexJob(requeueCtx, job.ID, err.Error(), w.cfg.MaxJobAttempts, 0)
 			return err
 		}
 
