@@ -1,0 +1,52 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: viewthen
+      POSTGRES_PASSWORD: viewthen
+      POSTGRES_DB: viewthen
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U viewthen -d viewthen"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  mailpit:
+    image: axllent/mailpit:latest
+    ports:
+      - "1025:1025"
+      - "8025:8025"
+
+  app:
+    build: .
+    depends_on:
+      postgres:
+        condition: service_healthy
+      mailpit:
+        condition: service_started
+    ports:
+      - "8080:8080"
+    environment:
+      APP_BASE_URL: ${APP_BASE_URL:-http://localhost:8080}
+      PORT: ${PORT:-8080}
+      SESSION_SECRET: ${SESSION_SECRET:-dev-session-secret-change-in-production}
+      DATABASE_URL: ${DATABASE_URL:-postgres://viewthen:viewthen@postgres:5432/viewthen?sslmode=disable}
+      YOUTUBE_API_KEY: ${YOUTUBE_API_KEY:-}
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+      MAIL_PROVIDER: ${MAIL_PROVIDER:-smtp}
+      MAIL_FROM: ${MAIL_FROM:-noreply@viewthen.local}
+      SMTP_HOST: ${SMTP_HOST:-mailpit}
+      SMTP_PORT: ${SMTP_PORT:-1025}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASS: ${SMTP_PASS:-}
+      AWS_REGION: ${AWS_REGION:-}
+      SELF_HOSTED: ${SELF_HOSTED:-true}
+      MAX_BACKFILL_PAGES: ${MAX_BACKFILL_PAGES:-200}
+      MAX_CHANNEL_VIDEOS: ${MAX_CHANNEL_VIDEOS:-10000}
+      DAILY_QUOTA_LIMIT: ${DAILY_QUOTA_LIMIT:-10000}
+
+volumes:
+  pgdata:
