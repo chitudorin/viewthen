@@ -8,9 +8,12 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"github.com/chitudorin/viewthen/internal/config"
+	"github.com/chitudorin/viewthen/internal/db"
 	"github.com/chitudorin/viewthen/internal/web"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 type runner struct {
@@ -23,13 +26,42 @@ func defaultRunner() runner {
 		loadConfig: func() (config.Config, error) {
 			return config.Load()
 		},
-		runServer: func(ctx context.Context, cfg config.Config) error {
-			srv := web.NewServer(web.ServerConfig{
-				Addr: cfg.ListenAddr(),
-			})
-			return srv.Run(ctx)
-		},
+		runServer: runServe,
 	}
+}
+
+func runServe(ctx context.Context, cfg config.Config) error {
+	pool, err := openAndMigrate(ctx, cfg.DatabaseURL)
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+
+	srv := newServeServer(cfg, pool)
+	return srv.Run(ctx)
+}
+
+func openAndMigrate(ctx context.Context, databaseURL string) (*pgxpool.Pool, error) {
+	pool, err := db.Open(ctx, databaseURL)
+	if err != nil {
+		return nil, err
+	}
+	if err := db.Migrate(ctx, pool); err != nil {
+		pool.Close()
+		return nil, err
+	}
+	return pool, nil
+}
+
+func newServeServer(cfg config.Config, pool *pgxpool.Pool) *web.Server {
+	return web.NewServer(web.ServerConfig{
+		Addr: cfg.ListenAddr(),
+		ReadinessCheck: func(checkCtx context.Context) error {
+			pingCtx, cancel := context.WithTimeout(checkCtx, 2*time.Second)
+			defer cancel()
+			return pool.Ping(pingCtx)
+		},
+	})
 }
 
 func main() {

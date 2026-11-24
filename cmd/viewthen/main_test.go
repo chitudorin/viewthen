@@ -3,9 +3,14 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"net"
+	"net/http"
+	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/chitudorin/viewthen/internal/config"
 )
@@ -197,4 +202,84 @@ func TestRunConfigErrors(t *testing.T) {
 			t.Errorf("stderr = %q, want SESSION_SECRET validation error", stderr.String())
 		}
 	})
+}
+
+func TestRunServeRejectsInvalidDatabaseURL(t *testing.T) {
+	cfg := validTestConfig()
+	cfg.DatabaseURL = "://bad-url"
+	if err := runServe(context.Background(), cfg); err == nil {
+		t.Fatal("expected error for invalid DATABASE_URL")
+	}
+}
+
+func TestServeWithDatabaseReadiness(t *testing.T) {
+	dsn := strings.TrimSpace(os.Getenv("TEST_DATABASE_URL"))
+	if dsn == "" {
+		dsn = "postgres://viewthen:viewthen@127.0.0.1:5432/viewthen_test?sslmode=disable"
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	pool, err := openAndMigrate(ctx, dsn)
+	if err != nil {
+		t.Fatalf("openAndMigrate failed: %v", err)
+	}
+	defer pool.Close()
+
+	cfg := validTestConfig()
+	cfg.DatabaseURL = dsn
+	srv := newServeServer(cfg, pool)
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen ephemeral port: %v", err)
+	}
+
+	serveCtx, serveCancel := context.WithCancel(ctx)
+	defer serveCancel()
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- srv.Serve(serveCtx, ln)
+	}()
+
+	baseURL := "http://" + ln.Addr().String()
+	client := &http.Client{Timeout: 3 * time.Second}
+
+	resp, err := client.Get(baseURL + "/healthz")
+	if err != nil {
+		t.Fatalf("GET /healthz failed: %v", err)
+	}
+	var payload struct {
+		Status string `json:"status"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+		resp.Body.Close()
+		t.Fatalf("decode /healthz body: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || payload.Status != "ok" {
+		t.Fatalf("healthy /healthz = (%d, %q), want (200, \"ok\")", resp.StatusCode, payload.Status)
+	}
+
+	// Closing the pool must flip /healthz to 503 unavailable.
+	pool.Close()
+	resp, err = client.Get(baseURL + "/healthz")
+	if err != nil {
+		t.Fatalf("GET /healthz after pool close failed: %v", err)
+	}
+	payload.Status = ""
+	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+		resp.Body.Close()
+		t.Fatalf("decode unhealthy /healthz body: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusServiceUnavailable || payload.Status != "unavailable" {
+		t.Fatalf("unhealthy /healthz = (%d, %q), want (503, \"unavailable\")", resp.StatusCode, payload.Status)
+	}
+
+	serveCancel()
+	if err := <-errCh; err != nil {
+		t.Fatalf("srv.Serve returned error: %v", err)
+	}
 }
