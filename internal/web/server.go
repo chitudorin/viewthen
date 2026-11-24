@@ -12,6 +12,7 @@ import (
 
 	"github.com/chitudorin/viewthen/internal/auth"
 	"github.com/chitudorin/viewthen/internal/discovery"
+	"github.com/chitudorin/viewthen/internal/rss"
 	"github.com/chitudorin/viewthen/internal/store"
 	"github.com/chitudorin/viewthen/internal/subscriptions"
 )
@@ -36,6 +37,7 @@ type ServerConfig struct {
 	ShutdownTimeout time.Duration
 	Store           auth.AuthStore
 	FeedStore       FeedStore
+	RSSStore        rss.Store
 	Discovery       *discovery.Service
 	Subscriptions   *subscriptions.Service
 	SessionSecret   string
@@ -79,6 +81,15 @@ func NewServer(cfg ServerConfig) *Server {
 	if feedStore == nil {
 		if fs, ok := cfg.Store.(FeedStore); ok {
 			feedStore = fs
+		}
+	}
+
+	rssStore := cfg.RSSStore
+	if rssStore == nil {
+		if rs, ok := cfg.Store.(rss.Store); ok {
+			rssStore = rs
+		} else if rs, ok := cfg.FeedStore.(rss.Store); ok {
+			rssStore = rs
 		}
 	}
 
@@ -129,6 +140,7 @@ func NewServer(cfg ServerConfig) *Server {
 	appMux.Handle("GET /subscriptions", auth.RequireAuth(http.HandlerFunc(s.handleSubscriptionsPage)))
 	appMux.Handle("GET /settings", auth.RequireAuth(http.HandlerFunc(s.handleSettingsPage)))
 	appMux.Handle("POST /settings", auth.RequireAuth(http.HandlerFunc(s.handleSettingsSave)))
+	appMux.Handle("POST /settings/rss/rotate", auth.RequireAuth(http.HandlerFunc(s.handleRotateRSSToken)))
 	if cfg.SelfHosted {
 		appMux.Handle("POST /settings/plan", auth.RequireAuth(http.HandlerFunc(s.handleSettingsPlan)))
 	}
@@ -160,6 +172,14 @@ func NewServer(cfg ServerConfig) *Server {
 		}
 		s.handleHealthz(w, r)
 	})
+	if rssStore != nil {
+		rss.NewHandler(rss.HandlerConfig{
+			Store:      rssStore,
+			AppBaseURL: cfg.AppBaseURL,
+			SelfHosted: cfg.SelfHosted,
+			Now:        nowFn,
+		}).RegisterRoutes(rootMux)
+	}
 	rootMux.Handle("/", protectedApp)
 
 	s.handler = rootMux
