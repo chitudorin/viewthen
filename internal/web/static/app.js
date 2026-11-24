@@ -165,13 +165,16 @@
             return;
           }
           var inQueue = Boolean(res.data.in_watch_later);
-          wlBtn.classList.toggle('is-queued', inQueue);
-          wlBtn.setAttribute('aria-pressed', inQueue ? 'true' : 'false');
-          if (wlBtn.hasAttribute('data-label-mode')) {
-            wlBtn.textContent = inQueue ? 'In Watch Later' : 'Watch Later';
-          } else {
-            wlBtn.innerHTML = inQueue ? '&#10003;' : '&#128339;';
-          }
+          document.querySelectorAll('.js-wl-btn').forEach(function (btn) {
+            if (btn.getAttribute('data-video-id') !== videoID) return;
+            btn.classList.toggle('is-queued', inQueue);
+            btn.setAttribute('aria-pressed', inQueue ? 'true' : 'false');
+            if (btn.hasAttribute('data-label-mode')) {
+              btn.textContent = inQueue ? 'In Watch Later' : 'Watch Later';
+            } else {
+              btn.innerHTML = inQueue ? '&#10003;' : '&#128339;';
+            }
+          });
           var badge = document.getElementById('guide-wl-count');
           if (badge && typeof res.data.count === 'number') {
             badge.textContent = res.data.count > 0 ? String(res.data.count) : '';
