@@ -9,6 +9,9 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+// ErrAccountConflict is returned when an email is already linked to a different Google account.
+var ErrAccountConflict = errors.New("store: email already linked to another Google account")
+
 // User represents an authenticated or self-hosted ViewThen user account.
 type User struct {
 	ID             int64
@@ -137,6 +140,9 @@ func (s *Store) UpsertGoogleUser(ctx context.Context, p UpsertGoogleUserParams) 
 		)
 		u, err = scanUser(row)
 		if err != nil {
+			if errors.Is(err, ErrNotFound) {
+				return User{}, ErrAccountConflict
+			}
 			return User{}, fmt.Errorf("insert/link google user: %w", err)
 		}
 		return u, nil

@@ -78,8 +78,8 @@ func Load(envFiles ...string) (Config, error) {
 		SessionSecret:      lookup("SESSION_SECRET"),
 		DatabaseURL:        lookup("DATABASE_URL"),
 		YouTubeAPIKey:      lookup("YOUTUBE_API_KEY"),
-		GoogleClientID:     lookup("GOOGLE_CLIENT_ID"),
-		GoogleClientSecret: lookup("GOOGLE_CLIENT_SECRET"),
+		GoogleClientID:     strings.TrimSpace(lookup("GOOGLE_CLIENT_ID")),
+		GoogleClientSecret: strings.TrimSpace(lookup("GOOGLE_CLIENT_SECRET")),
 		SMTPHost:           lookup("SMTP_HOST"),
 		SMTPUser:           lookup("SMTP_USER"),
 		SMTPPass:           lookup("SMTP_PASS"),
@@ -172,7 +172,7 @@ func (c Config) Validate(cmd string) error {
 		if strings.TrimSpace(c.SessionSecret) == "" {
 			errs = append(errs, errors.New("SESSION_SECRET is required"))
 		}
-		if (c.GoogleClientID != "") != (c.GoogleClientSecret != "") {
+		if (strings.TrimSpace(c.GoogleClientID) != "") != (strings.TrimSpace(c.GoogleClientSecret) != "") {
 			errs = append(errs, errors.New("GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET must both be set when configuring Google OAuth"))
 		}
 	case "worker", "prewarm":
