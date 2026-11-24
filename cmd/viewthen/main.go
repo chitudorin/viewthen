@@ -3,6 +3,8 @@ package main
 
 import (
 	"context"
+	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"os"
@@ -13,14 +15,30 @@ import (
 	"github.com/chitudorin/viewthen/internal/auth"
 	"github.com/chitudorin/viewthen/internal/config"
 	"github.com/chitudorin/viewthen/internal/db"
+	"github.com/chitudorin/viewthen/internal/indexer"
 	"github.com/chitudorin/viewthen/internal/store"
 	"github.com/chitudorin/viewthen/internal/web"
+	"github.com/chitudorin/viewthen/internal/youtube"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
+
+const (
+	workerPollInterval    = 30 * time.Second
+	workerRefreshInterval = 1 * time.Hour
+	staleRefreshAge       = 25 * 24 * time.Hour
+	stalePurgeAge         = 30 * 24 * time.Hour
+	minSimilarityUsers    = 5
+)
+
+type workerOptions struct {
+	Once bool
+}
 
 type runner struct {
 	loadConfig func() (config.Config, error)
 	runServer  func(ctx context.Context, cfg config.Config) error
+	runWorker  func(ctx context.Context, cfg config.Config, opts workerOptions, stdout io.Writer) error
+	runPrewarm func(ctx context.Context, cfg config.Config, opts indexer.PrewarmOptions, stdout io.Writer) error
 }
 
 func defaultRunner() runner {
@@ -28,7 +46,9 @@ func defaultRunner() runner {
 		loadConfig: func() (config.Config, error) {
 			return config.Load()
 		},
-		runServer: runServe,
+		runServer:  runServe,
+		runWorker:  runWorkerCmd,
+		runPrewarm: runPrewarmCmd,
 	}
 }
 
@@ -41,6 +61,128 @@ func runServe(ctx context.Context, cfg config.Config) error {
 
 	srv := newServeServer(cfg, pool)
 	return srv.Run(ctx)
+}
+
+func runWorkerCmd(ctx context.Context, cfg config.Config, opts workerOptions, stdout io.Writer) error {
+	pool, err := openAndMigrate(ctx, cfg.DatabaseURL)
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+
+	st := store.New(pool)
+	yt := youtube.NewClient(youtube.Config{APIKey: cfg.YouTubeAPIKey})
+	w := indexer.NewWorker(indexer.WorkerConfig{
+		Store:            st,
+		YouTube:          yt,
+		MaxBackfillPages: cfg.MaxBackfillPages,
+		MaxChannelVideos: cfg.MaxChannelVideos,
+		DailyQuotaLimit:  cfg.DailyQuotaLimit,
+	})
+	refresher := indexer.NewRefresher(indexer.RefreshConfig{
+		Store:           st,
+		YouTube:         yt,
+		DailyQuotaLimit: cfg.DailyQuotaLimit,
+	})
+
+	runCycle := func(withRefresh bool) error {
+		processed, err := w.RunOnce(ctx)
+		if errors.Is(err, indexer.ErrQuotaExhausted) {
+			fmt.Fprintf(stdout, "viewthen worker: processed %d job(s); daily YouTube quota exhausted, paused until Pacific midnight\n", processed)
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(stdout, "viewthen worker: processed %d backfill job(s)\n", processed)
+
+		if !withRefresh {
+			return nil
+		}
+
+		stats, err := refresher.RefreshStaleMetadata(ctx, staleRefreshAge, stalePurgeAge)
+		if errors.Is(err, indexer.ErrQuotaExhausted) {
+			fmt.Fprintf(stdout, "viewthen worker: refresh paused on quota (purged=%d channels=%d videos=%d deleted=%d)\n",
+				stats.PurgedChannels, stats.RefreshedChannels, stats.RefreshedVideos, stats.DeletedVideos)
+		} else if err != nil {
+			return err
+		} else {
+			fmt.Fprintf(stdout, "viewthen worker: refresh complete (purged=%d channels=%d videos=%d deleted=%d)\n",
+				stats.PurgedChannels, stats.RefreshedChannels, stats.RefreshedVideos, stats.DeletedVideos)
+		}
+
+		pairs, err := refresher.ComputeSimilarities(ctx, minSimilarityUsers)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(stdout, "viewthen worker: computed %d channel similarity pair(s)\n", pairs)
+		return nil
+	}
+
+	if opts.Once {
+		return runCycle(true)
+	}
+
+	if err := runCycle(true); err != nil && ctx.Err() == nil {
+		return err
+	}
+
+	pollTicker := time.NewTicker(workerPollInterval)
+	defer pollTicker.Stop()
+	refreshTicker := time.NewTicker(workerRefreshInterval)
+	defer refreshTicker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-refreshTicker.C:
+			if err := runCycle(true); err != nil && ctx.Err() == nil {
+				return err
+			}
+		case <-pollTicker.C:
+			if err := runCycle(false); err != nil && ctx.Err() == nil {
+				return err
+			}
+		}
+	}
+}
+
+func runPrewarmCmd(ctx context.Context, cfg config.Config, opts indexer.PrewarmOptions, stdout io.Writer) error {
+	if opts.DryRun {
+		prewarmer := indexer.NewPrewarmer(indexer.PrewarmConfig{
+			DailyQuotaLimit: cfg.DailyQuotaLimit,
+		})
+		res, err := prewarmer.Run(ctx, opts)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(stdout, "viewthen prewarm (dry-run): %d curated seed channel(s)\n", len(res.SelectedSeeds))
+		for _, s := range res.SelectedSeeds {
+			fmt.Fprintf(stdout, "  %s  %s\n", s.ID, s.Label)
+		}
+		return nil
+	}
+
+	pool, err := openAndMigrate(ctx, cfg.DatabaseURL)
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+
+	st := store.New(pool)
+	yt := youtube.NewClient(youtube.Config{APIKey: cfg.YouTubeAPIKey})
+	prewarmer := indexer.NewPrewarmer(indexer.PrewarmConfig{
+		Store:           st,
+		YouTube:         yt,
+		DailyQuotaLimit: cfg.DailyQuotaLimit,
+	})
+	res, err := prewarmer.Run(ctx, opts)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(stdout, "viewthen prewarm: seeded %d channel(s), queued %d backfill job(s)\n", res.SeededCount, res.EnqueuedCount)
+	return nil
 }
 
 func openAndMigrate(ctx context.Context, databaseURL string) (*pgxpool.Pool, error) {
@@ -88,23 +230,39 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, r runner)
 	}
 
 	cmd := args[0]
+	var wOpts workerOptions
+	var pOpts indexer.PrewarmOptions
+
 	switch cmd {
 	case "-h", "--help", "help":
 		writeUsage(stdout)
 		return 0
-	case "serve", "worker", "digest", "prewarm":
+	case "serve", "digest":
+		if len(args) > 1 {
+			if args[1] == "-h" || args[1] == "--help" {
+				writeUsage(stdout)
+				return 0
+			}
+			fmt.Fprintf(stderr, "unexpected arguments for %s: %v\n\n", cmd, args[1:])
+			writeUsage(stderr)
+			return 2
+		}
+	case "worker":
+		var exitCode int
+		var done bool
+		wOpts, exitCode, done = parseWorkerArgs(args[1:], stdout, stderr)
+		if done {
+			return exitCode
+		}
+	case "prewarm":
+		var exitCode int
+		var done bool
+		pOpts, exitCode, done = parsePrewarmArgs(args[1:], stdout, stderr)
+		if done {
+			return exitCode
+		}
 	default:
 		fmt.Fprintf(stderr, "unknown command %q\n\n", cmd)
-		writeUsage(stderr)
-		return 2
-	}
-
-	if len(args) > 1 {
-		if args[1] == "-h" || args[1] == "--help" {
-			writeUsage(stdout)
-			return 0
-		}
-		fmt.Fprintf(stderr, "unexpected arguments for %s: %v\n\n", cmd, args[1:])
 		writeUsage(stderr)
 		return 2
 	}
@@ -129,26 +287,84 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, r runner)
 		}
 		return 0
 	case "worker":
-		fmt.Fprintln(stdout, "viewthen worker: not yet implemented")
+		if err := r.runWorker(ctx, cfg, wOpts, stdout); err != nil {
+			fmt.Fprintf(stderr, "worker error: %v\n", err)
+			return 1
+		}
 		return 0
 	case "digest":
 		fmt.Fprintln(stdout, "viewthen digest: not yet implemented")
 		return 0
 	case "prewarm":
-		fmt.Fprintln(stdout, "viewthen prewarm: not yet implemented")
+		if err := r.runPrewarm(ctx, cfg, pOpts, stdout); err != nil {
+			fmt.Fprintf(stderr, "prewarm error: %v\n", err)
+			return 1
+		}
 		return 0
 	default:
 		return 2
 	}
 }
 
+func parseWorkerArgs(args []string, stdout, stderr io.Writer) (workerOptions, int, bool) {
+	var opts workerOptions
+	fs := flag.NewFlagSet("worker", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	fs.BoolVar(&opts.Once, "once", false, "process ready jobs once and exit")
+
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			writeUsage(stdout)
+			return opts, 0, true
+		}
+		fmt.Fprintf(stderr, "unexpected arguments for worker: %v\n\n", err)
+		writeUsage(stderr)
+		return opts, 2, true
+	}
+	if fs.NArg() > 0 {
+		fmt.Fprintf(stderr, "unexpected arguments for worker: %v\n\n", fs.Args())
+		writeUsage(stderr)
+		return opts, 2, true
+	}
+	return opts, 0, false
+}
+
+func parsePrewarmArgs(args []string, stdout, stderr io.Writer) (indexer.PrewarmOptions, int, bool) {
+	var opts indexer.PrewarmOptions
+	fs := flag.NewFlagSet("prewarm", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	fs.IntVar(&opts.Limit, "limit", 0, "maximum number of curated seed channels to prewarm (0 = all)")
+	fs.BoolVar(&opts.DryRun, "dry-run", false, "print curated seed channels without calling YouTube or writing to Postgres")
+
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			writeUsage(stdout)
+			return opts, 0, true
+		}
+		fmt.Fprintf(stderr, "unexpected arguments for prewarm: %v\n\n", err)
+		writeUsage(stderr)
+		return opts, 2, true
+	}
+	if fs.NArg() > 0 {
+		fmt.Fprintf(stderr, "unexpected arguments for prewarm: %v\n\n", fs.Args())
+		writeUsage(stderr)
+		return opts, 2, true
+	}
+	if opts.Limit < 0 {
+		fmt.Fprintf(stderr, "invalid --limit for prewarm: must be >= 0, got %d\n\n", opts.Limit)
+		writeUsage(stderr)
+		return opts, 2, true
+	}
+	return opts, 0, false
+}
+
 func writeUsage(w io.Writer) {
-	fmt.Fprint(w, `Usage: viewthen <command>
+	fmt.Fprint(w, `Usage: viewthen <command> [flags]
 
 Commands:
   serve     Start the ViewThen HTTP server
-  worker    Run the channel ingestion worker
+  worker    Run the channel ingestion worker (--once)
   digest    Send scheduled email digests
-  prewarm   Prewarm channel metadata and feeds
+  prewarm   Prewarm curated seed channel metadata (--limit N, --dry-run)
 `)
 }
