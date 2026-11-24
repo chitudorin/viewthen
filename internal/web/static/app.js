@@ -603,39 +603,93 @@
       backdrop.innerHTML = '';
     }
 
-    function openModal() {
-      var items = Array.prototype.slice.call(document.querySelectorAll('.sub-feed-item, .subs-grid-card')).slice(0, 6);
-      var rowsHTML = items.map(function (item) {
-        var titleEl = item.querySelector('.yt-title-link');
-        var chEl = item.querySelector('.sub-actor-name, .yt-channel-link');
-        var title = titleEl ? titleEl.textContent.trim() : 'Video';
-        var ch = chEl ? chEl.textContent.trim() : '';
-        return '<li class="vt-digest-item"><strong>' + escapeHTML(title) + '</strong><span class="yt-meta-line">' + escapeHTML(ch) + '</span></li>';
-      }).join('');
+    function setSampleStatus(msg, isError) {
+      var box = document.getElementById('digest-sample-status');
+      if (!box) return;
+      box.textContent = msg;
+      box.className = isError ? 'vt-notice vt-notice-warn' : 'vt-notice';
+      box.hidden = !msg;
+    }
 
-      if (!rowsHTML) {
-        rowsHTML = '<li class="vt-digest-item"><span>No uploads in your current 7-day window yet.</span></li>';
-      }
-
-      backdrop.innerHTML =
-        '<div class="vt-modal vt-modal-sm" role="dialog" aria-modal="true" aria-label="Daily digest preview">' +
-          '<div class="vt-modal-head"><h2>Daily Email Digest Preview</h2>' +
-          '<button type="button" class="yt-btn yt-btn-default yt-btn-sm js-close-email">&times;</button></div>' +
-          '<div class="vt-modal-body">' +
-            '<p style="margin-top:0;">ViewThen sends a daily summary of new uploads from your chosen year.</p>' +
-            '<ul class="vt-digest-list">' + rowsHTML + '</ul>' +
-          '</div>' +
-          '<div class="vt-modal-foot">' +
-            '<a href="/settings" class="yt-btn yt-btn-default">Email Settings</a>' +
-            '<button type="button" class="yt-btn yt-btn-primary js-close-email">Close</button>' +
-          '</div>' +
-        '</div>';
-      backdrop.hidden = false;
-
+    function bindModalEvents() {
       backdrop.querySelectorAll('.js-close-email').forEach(function (btn) {
         btn.addEventListener('click', closeModal);
       });
+
+      var sendBtn = document.getElementById('digest-send-sample-btn');
+      if (sendBtn) {
+        sendBtn.addEventListener('click', function () {
+          sendBtn.disabled = true;
+          setSampleStatus('', false);
+          postJSON('/digest/sample', {}).then(function (res) {
+            sendBtn.disabled = false;
+            if (!res.ok) {
+              var errMsg = (res.data && res.data.error) || 'Could not send sample digest.';
+              setSampleStatus(errMsg, true);
+              showToast(errMsg);
+              return;
+            }
+            var count = res.data && typeof res.data.video_count === 'number' ? res.data.video_count : 0;
+            var okMsg = count > 0 ? ('Sample digest sent (' + count + ' videos).') : 'Sample digest sent.';
+            setSampleStatus(okMsg, false);
+            showToast('Sample digest sent');
+          }).catch(function () {
+            sendBtn.disabled = false;
+            setSampleStatus('Failed to send sample digest.', true);
+            showToast('Failed to send sample digest');
+          });
+        });
+      }
     }
+
+    function openModal() {
+      var dd = document.getElementById('account-dropdown');
+      if (dd && !dd.hidden) {
+        dd.hidden = true;
+      }
+
+      backdrop.innerHTML =
+        '<div class="vt-modal" role="dialog" aria-modal="true" aria-label="Daily digest preview">' +
+          '<div class="vt-modal-head"><h2>Daily Email Digest Preview</h2>' +
+          '<button type="button" class="yt-btn yt-btn-default yt-btn-sm js-close-email" aria-label="Close">&times;</button></div>' +
+          '<div class="vt-modal-body"><p class="yt-meta-line" style="margin:0;">Loading 2013 digest preview...</p></div>' +
+          '<div class="vt-modal-foot"><button type="button" class="yt-btn yt-btn-default js-close-email">Close</button></div>' +
+        '</div>';
+      backdrop.hidden = false;
+      bindModalEvents();
+
+      fetch('/digest/preview?modal=1', {
+        credentials: 'same-origin',
+        headers: { 'Accept': 'text/html' }
+      }).then(function (resp) {
+        if (!resp.ok) {
+          throw new Error('Failed to load preview');
+        }
+        return resp.text();
+      }).then(function (html) {
+        if (backdrop.hidden) return;
+        backdrop.innerHTML = html;
+        bindModalEvents();
+      }).catch(function () {
+        if (backdrop.hidden) return;
+        var body = backdrop.querySelector('.vt-modal-body');
+        if (body) {
+          body.innerHTML = '<div class="vt-notice vt-notice-warn">Could not load digest preview.</div>';
+        }
+      });
+    }
+
+    backdrop.addEventListener('click', function (e) {
+      if (e.target === backdrop) {
+        closeModal();
+      }
+    });
+
+    document.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape' && !backdrop.hidden) {
+        closeModal();
+      }
+    });
 
     ['side-preview-email-btn', 'guide-email-digest-btn', 'dd-open-email-btn'].forEach(function (id) {
       var el = document.getElementById(id);

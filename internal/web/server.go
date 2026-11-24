@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/chitudorin/viewthen/internal/auth"
+	"github.com/chitudorin/viewthen/internal/digest"
 	"github.com/chitudorin/viewthen/internal/discovery"
 	"github.com/chitudorin/viewthen/internal/rss"
 	"github.com/chitudorin/viewthen/internal/store"
@@ -38,6 +39,8 @@ type ServerConfig struct {
 	Store           auth.AuthStore
 	FeedStore       FeedStore
 	RSSStore        rss.Store
+	DigestStore     digest.Store
+	Mailer          digest.Mailer
 	Discovery       *discovery.Service
 	Subscriptions   *subscriptions.Service
 	SessionSecret   string
@@ -159,6 +162,30 @@ func NewServer(cfg ServerConfig) *Server {
 	}
 	if subSvc != nil {
 		subscriptions.NewHandler(subSvc).RegisterRoutes(appMux)
+	}
+
+	digestStore := cfg.DigestStore
+	if digestStore == nil {
+		if ds, ok := cfg.Store.(digest.Store); ok {
+			digestStore = ds
+		} else if ds, ok := cfg.FeedStore.(digest.Store); ok {
+			digestStore = ds
+		}
+	}
+	if digestStore != nil {
+		var discProvider digest.DiscoveryProvider
+		if discSvc != nil {
+			discProvider = discSvc
+		}
+		digest.NewHTTPHandler(digest.HandlerConfig{
+			Store:         digestStore,
+			Discovery:     discProvider,
+			Mailer:        cfg.Mailer,
+			AppBaseURL:    cfg.AppBaseURL,
+			SessionSecret: cfg.SessionSecret,
+			SelfHosted:    cfg.SelfHosted,
+			Now:           nowFn,
+		}).RegisterRoutes(appMux, auth.RequireAuth)
 	}
 
 	protectedApp := auth.LoadSession(cfg.Store)(auth.CSRFMiddleware(cfg.SessionSecret, cfg.CookieSecure)(appMux))

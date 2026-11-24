@@ -1786,6 +1786,14 @@ body.guide-open #guide {
   padding: 14px 16px;
 }
 
+.vt-digest-preview-frame {
+  display: block;
+  width: 100%;
+  height: 480px;
+  border: 1px solid #d4d4d4;
+  background: #f0f0f0;
+}
+
 .vt-modal-foot {
   display: flex;
   align-items: center;

@@ -305,6 +305,7 @@ func TestValidate(t *testing.T) {
 
 	t.Run("digest validation for smtp and ses", func(t *testing.T) {
 		cfg := validBase()
+		cfg.SessionSecret = ""
 		cfg.MailFrom = ""
 		cfg.SMTPHost = ""
 		cfg.SMTPPort = 0
@@ -312,7 +313,7 @@ func TestValidate(t *testing.T) {
 		if err == nil {
 			t.Fatal("expected error, got nil")
 		}
-		for _, want := range []string{"MAIL_FROM", "SMTP_HOST", "SMTP_PORT"} {
+		for _, want := range []string{"SESSION_SECRET", "MAIL_FROM", "SMTP_HOST", "SMTP_PORT"} {
 			if !strings.Contains(err.Error(), want) {
 				t.Errorf("Validate(digest) error %q missing %q", err.Error(), want)
 			}
