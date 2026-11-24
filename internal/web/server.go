@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/chitudorin/viewthen/internal/auth"
+	"github.com/chitudorin/viewthen/internal/discovery"
+	"github.com/chitudorin/viewthen/internal/store"
 	"github.com/chitudorin/viewthen/internal/subscriptions"
 )
 
@@ -23,37 +25,24 @@ const (
 	defaultShutdownTimeout   = 5 * time.Second
 )
 
-var subscriptionsStubTmpl = template.Must(template.New("subscriptions_stub").Parse(`<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<title>ViewThen Subscriptions</title>
-</head>
-<body>
-<h1>Subscriptions</h1>
-<p>Signed in as {{.DisplayName}}</p>
-<form method="post" action="/auth/logout">
-  <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
-  <button type="submit">Sign out</button>
-</form>
-</body>
-</html>
-`))
-
 // ReadinessFunc checks whether the server's dependencies are ready to serve traffic.
 type ReadinessFunc func(ctx context.Context) error
 
 // ServerConfig configures the HTTP server.
 type ServerConfig struct {
 	Addr            string
+	AppBaseURL      string
 	ReadinessCheck  ReadinessFunc
 	ShutdownTimeout time.Duration
 	Store           auth.AuthStore
+	FeedStore       FeedStore
+	Discovery       *discovery.Service
 	Subscriptions   *subscriptions.Service
 	SessionSecret   string
 	CookieSecure    bool
 	SelfHosted      bool
 	GoogleOAuth     auth.GoogleOAuthConfig
+	Now             func() time.Time
 }
 
 // Server wraps an http.Server with ViewThen routes and lifecycle management.
@@ -63,6 +52,12 @@ type Server struct {
 	readinessCheck  ReadinessFunc
 	shutdownTimeout time.Duration
 	sessionSecret   string
+	appBaseURL      string
+	selfHosted      bool
+	feedStore       FeedStore
+	discovery       *discovery.Service
+	templates       map[string]*template.Template
+	now             func() time.Time
 }
 
 // NewServer constructs a configured Server with secure timeouts, health checks, and auth middleware.
@@ -75,11 +70,37 @@ func NewServer(cfg ServerConfig) *Server {
 	if shutdownTimeout <= 0 {
 		shutdownTimeout = defaultShutdownTimeout
 	}
+	nowFn := cfg.Now
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+
+	feedStore := cfg.FeedStore
+	if feedStore == nil {
+		if fs, ok := cfg.Store.(FeedStore); ok {
+			feedStore = fs
+		}
+	}
+
+	discSvc := cfg.Discovery
+	if discSvc == nil {
+		if st, ok := cfg.Store.(*store.Store); ok && st != nil && st.Pool() != nil {
+			if svc, err := discovery.NewService(discovery.Config{Pool: st.Pool(), Now: nowFn}); err == nil {
+				discSvc = svc
+			}
+		}
+	}
 
 	s := &Server{
 		readinessCheck:  cfg.ReadinessCheck,
 		shutdownTimeout: shutdownTimeout,
 		sessionSecret:   cfg.SessionSecret,
+		appBaseURL:      cfg.AppBaseURL,
+		selfHosted:      cfg.SelfHosted,
+		feedStore:       feedStore,
+		discovery:       discSvc,
+		templates:       loadPageTemplates(),
+		now:             nowFn,
 	}
 
 	appMux := http.NewServeMux()
@@ -89,9 +110,31 @@ func NewServer(cfg ServerConfig) *Server {
 		CookieSecure:  cfg.CookieSecure,
 		SelfHosted:    cfg.SelfHosted,
 		Google:        cfg.GoogleOAuth,
+		Now:           nowFn,
 	})
 	authHandler.RegisterRoutes(appMux)
-	appMux.Handle("GET /subscriptions", auth.RequireAuth(http.HandlerFunc(s.handleSubscriptionsStub)))
+
+	// Public pages & assets
+	appMux.HandleFunc("GET /{$}", s.handleLanding)
+	appMux.HandleFunc("GET /era", s.handleEraQueryRedirect)
+	appMux.HandleFunc("GET /era/{year}", s.handleEraPage)
+	appMux.HandleFunc("GET /privacy", s.handlePrivacyPage)
+	appMux.HandleFunc("GET /terms", s.handleTermsPage)
+	appMux.Handle("GET /static/", http.StripPrefix("/static/", staticHandler()))
+	appMux.HandleFunc("GET /favicon.ico", s.handleStaticFile("static/favicon.svg", "image/svg+xml"))
+	appMux.HandleFunc("GET /favicon.svg", s.handleStaticFile("static/favicon.svg", "image/svg+xml"))
+	appMux.HandleFunc("GET /manifest.webmanifest", s.handleStaticFile("static/manifest.webmanifest", "application/manifest+json; charset=utf-8"))
+
+	// Authenticated pages & actions
+	appMux.Handle("GET /subscriptions", auth.RequireAuth(http.HandlerFunc(s.handleSubscriptionsPage)))
+	appMux.Handle("GET /settings", auth.RequireAuth(http.HandlerFunc(s.handleSettingsPage)))
+	appMux.Handle("POST /settings", auth.RequireAuth(http.HandlerFunc(s.handleSettingsSave)))
+	if cfg.SelfHosted {
+		appMux.Handle("POST /settings/plan", auth.RequireAuth(http.HandlerFunc(s.handleSettingsPlan)))
+	}
+	appMux.Handle("POST /api/watch-state", auth.RequireAuth(http.HandlerFunc(s.handleWatchState)))
+	appMux.Handle("POST /api/watch-later", auth.RequireAuth(http.HandlerFunc(s.handleWatchLater)))
+	appMux.Handle("POST /api/preferences/year", auth.RequireAuth(http.HandlerFunc(s.handleUpdateYear)))
 
 	subSvc := cfg.Subscriptions
 	if subSvc == nil {
@@ -193,30 +236,6 @@ func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSONStatus(w, http.StatusOK, "ok")
-}
-
-func (s *Server) handleSubscriptionsStub(w http.ResponseWriter, r *http.Request) {
-	user, ok := auth.UserFromContext(r.Context())
-	if !ok {
-		http.Redirect(w, r, "/", http.StatusSeeOther)
-		return
-	}
-
-	displayName := user.DisplayName
-	if displayName == "" {
-		displayName = user.Email
-	}
-
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-store")
-	w.WriteHeader(http.StatusOK)
-	_ = subscriptionsStubTmpl.Execute(w, struct {
-		DisplayName string
-		CSRFToken   string
-	}{
-		DisplayName: displayName,
-		CSRFToken:   auth.CSRFToken(r, s.sessionSecret),
-	})
 }
 
 func writeJSONStatus(w http.ResponseWriter, code int, status string) {
