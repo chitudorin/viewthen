@@ -213,6 +213,7 @@ func newServeServer(cfg config.Config, pool *pgxpool.Pool) *web.Server {
 		AppBaseURL:    cfg.AppBaseURL,
 		Store:         st,
 		FeedStore:     st,
+		RSSStore:      st,
 		Discovery:     discSvc,
 		Subscriptions: subSvc,
 		SessionSecret: cfg.SessionSecret,

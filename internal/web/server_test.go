@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"mime/multipart"
@@ -21,6 +22,7 @@ import (
 
 	"github.com/chitudorin/viewthen/internal/auth"
 	"github.com/chitudorin/viewthen/internal/db"
+	"github.com/chitudorin/viewthen/internal/rss"
 	"github.com/chitudorin/viewthen/internal/store"
 	"github.com/chitudorin/viewthen/internal/subscriptions"
 )
@@ -761,5 +763,248 @@ func TestSubscriptionsIntegration_Concurrent20And500CapsAndSelfHostedUnlimited(t
 	}
 	if shConfirm.Cap != 0 || shConfirm.Import.TotalSubscriptions != 510 {
 		t.Fatalf("self-hosted confirm = %+v, want cap=0 total=510", shConfirm)
+	}
+}
+
+func TestPrivateRSSFeedIntegration(t *testing.T) {
+	st := openWebTestStore(t)
+	ctx := context.Background()
+	fixedNow := time.Date(2026, 11, 24, 15, 0, 0, 0, time.UTC)
+
+	srv := NewServer(ServerConfig{
+		Store:         st,
+		FeedStore:     st,
+		AppBaseURL:    "https://viewthen.com",
+		SessionSecret: "rss-integration-secret",
+		SelfHosted:    false,
+		Now:           func() time.Time { return fixedNow },
+	})
+
+	user, sessCookie, csrfCookie, csrfToken := createAuthenticatedSession(t, srv, st, "rss-web@example.com", "free", 2013)
+
+	// Verify /settings renders the rotate private RSS URL form.
+	settingsReq := httptest.NewRequest(http.MethodGet, "/settings", nil)
+	settingsReq.AddCookie(sessCookie)
+	settingsRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(settingsRec, settingsReq)
+	if settingsRec.Code != http.StatusOK {
+		t.Fatalf("GET /settings = %d, want 200", settingsRec.Code)
+	}
+	for _, want := range []string{
+		`action="/settings/rss/rotate"`,
+		`id="settings-rotate-rss-btn"`,
+		`https://viewthen.com/rss/` + user.RSSToken + `.xml`,
+	} {
+		if !strings.Contains(settingsRec.Body.String(), want) {
+			t.Errorf("GET /settings missing %q", want)
+		}
+	}
+
+	// Seed 25 subscribed channels with 1 video each inside the 7-day projected window.
+	var videos []store.Video
+	for i := 1; i <= 25; i++ {
+		chID := fmt.Sprintf("UC%022d", 7000+i)
+		if _, err := st.UpsertChannel(ctx, store.Channel{
+			ID:          chID,
+			Title:       fmt.Sprintf("RSS Channel %02d", i),
+			IndexStatus: "ready",
+		}); err != nil {
+			t.Fatalf("UpsertChannel %d: %v", i, err)
+		}
+		if err := st.SubscribeWithCap(ctx, user.ID, chID, 0); err != nil {
+			t.Fatalf("SubscribeWithCap %d: %v", i, err)
+		}
+		videos = append(videos, store.Video{
+			ID:              fmt.Sprintf("rssvid%05d", i),
+			ChannelID:       chID,
+			Title:           fmt.Sprintf("RSS Video %02d", i),
+			PublishedAt:     time.Date(2013, 11, 24, 12, 0, 0, 0, time.UTC).Add(-time.Duration(i) * time.Minute),
+			DurationSeconds: 185,
+		})
+	}
+	if err := st.UpsertVideos(ctx, videos); err != nil {
+		t.Fatalf("UpsertVideos: %v", err)
+	}
+
+	// 1. GET /rss/{token}.xml returns 200 OK, Atom XML, strong ETag, ZERO Set-Cookie headers, and 20-channel Free cap.
+	rssPath := "/rss/" + user.RSSToken + ".xml"
+	rssReq := httptest.NewRequest(http.MethodGet, rssPath, nil)
+	rssRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rssRec, rssReq)
+
+	if rssRec.Code != http.StatusOK {
+		t.Fatalf("GET %s = %d, want 200", rssPath, rssRec.Code)
+	}
+	if ct := rssRec.Header().Get("Content-Type"); ct != "application/atom+xml; charset=utf-8" {
+		t.Fatalf("Content-Type = %q, want application/atom+xml; charset=utf-8", ct)
+	}
+	if cc := rssRec.Header().Get("Cache-Control"); cc != "private, max-age=900" {
+		t.Fatalf("Cache-Control = %q, want private, max-age=900", cc)
+	}
+	if len(rssRec.Result().Cookies()) != 0 || rssRec.Header().Get("Set-Cookie") != "" {
+		t.Fatalf("RSS response emitted unexpected Set-Cookie headers: %v", rssRec.Header().Values("Set-Cookie"))
+	}
+	etag := rssRec.Header().Get("ETag")
+	if etag == "" {
+		t.Fatal("missing ETag header on RSS response")
+	}
+
+	var feed rss.Feed
+	if err := xml.Unmarshal(rssRec.Body.Bytes(), &feed); err != nil {
+		t.Fatalf("decode Atom XML: %v", err)
+	}
+	if len(feed.Entries) != 20 {
+		t.Fatalf("free RSS feed entries = %d, want 20 (cap enforced)", len(feed.Entries))
+	}
+	if feed.Entries[0].Link.Href != "https://www.youtube.com/watch?v=rssvid00001" {
+		t.Fatalf("entry[0] link = %q", feed.Entries[0].Link.Href)
+	}
+	if !strings.Contains(feed.Entries[0].Content.Body, "https://i.ytimg.com/vi/rssvid00001/mqdefault.jpg") {
+		t.Fatalf("entry[0] content missing mqdefault.jpg: %s", feed.Entries[0].Content.Body)
+	}
+	for _, entry := range feed.Entries {
+		if strings.HasSuffix(entry.Title, "21") || strings.HasSuffix(entry.Title, "25") {
+			t.Fatalf("free RSS feed included channel beyond 20-channel cap: %q", entry.Title)
+		}
+	}
+
+	// SelfHosted=true serves all 25 channels with zero Set-Cookie headers.
+	shSrv := NewServer(ServerConfig{
+		Store:         st,
+		FeedStore:     st,
+		AppBaseURL:    "https://viewthen.com",
+		SessionSecret: "rss-sh-secret",
+		SelfHosted:    true,
+		Now:           func() time.Time { return fixedNow },
+	})
+	shReq := httptest.NewRequest(http.MethodGet, rssPath, nil)
+	shRec := httptest.NewRecorder()
+	shSrv.Handler().ServeHTTP(shRec, shReq)
+	if shRec.Code != http.StatusOK {
+		t.Fatalf("self-hosted GET %s = %d, want 200", rssPath, shRec.Code)
+	}
+	if len(shRec.Result().Cookies()) != 0 {
+		t.Fatalf("self-hosted RSS emitted Set-Cookie: %v", shRec.Header().Values("Set-Cookie"))
+	}
+	var shFeed rss.Feed
+	if err := xml.Unmarshal(shRec.Body.Bytes(), &shFeed); err != nil {
+		t.Fatalf("decode self-hosted Atom XML: %v", err)
+	}
+	if len(shFeed.Entries) != 25 {
+		t.Fatalf("self-hosted RSS entries = %d, want 25", len(shFeed.Entries))
+	}
+
+	// 2. Conditional ETag / 304 Not Modified and ETag invalidation on new video.
+	condReq := httptest.NewRequest(http.MethodGet, rssPath, nil)
+	condReq.Header.Set("If-None-Match", etag)
+	condRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(condRec, condReq)
+	if condRec.Code != http.StatusNotModified {
+		t.Fatalf("conditional GET = %d, want 304", condRec.Code)
+	}
+	if condRec.Body.Len() != 0 {
+		t.Fatalf("304 body len = %d, want 0", condRec.Body.Len())
+	}
+	if condRec.Header().Get("ETag") != etag {
+		t.Fatalf("304 ETag = %q, want %q", condRec.Header().Get("ETag"), etag)
+	}
+	if condRec.Header().Get("Cache-Control") != "private, max-age=900" {
+		t.Fatalf("304 Cache-Control = %q, want private, max-age=900", condRec.Header().Get("Cache-Control"))
+	}
+	if len(condRec.Result().Cookies()) != 0 {
+		t.Fatalf("304 emitted Set-Cookie: %v", condRec.Header().Values("Set-Cookie"))
+	}
+
+	if err := st.UpsertVideos(ctx, []store.Video{{
+		ID:          "rssvid_new1",
+		ChannelID:   "UC0000000000000000007001",
+		Title:       "Fresh Projected Upload",
+		PublishedAt: time.Date(2013, 11, 24, 14, 30, 0, 0, time.UTC),
+	}}); err != nil {
+		t.Fatalf("UpsertVideos fresh: %v", err)
+	}
+	afterInsertReq := httptest.NewRequest(http.MethodGet, rssPath, nil)
+	afterInsertReq.Header.Set("If-None-Match", etag)
+	afterInsertRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(afterInsertRec, afterInsertReq)
+	if afterInsertRec.Code != http.StatusOK {
+		t.Fatalf("GET after new video = %d, want 200", afterInsertRec.Code)
+	}
+	if afterInsertRec.Header().Get("ETag") == etag {
+		t.Fatal("ETag did not change after inserting new projected video")
+	}
+
+	// 3. Token rotation end-to-end: CSRF required; JSON and form rotation invalidate old URL.
+	noCSRF := httptest.NewRequest(http.MethodPost, "/settings/rss/rotate", nil)
+	noCSRF.AddCookie(sessCookie)
+	noCSRFRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(noCSRFRec, noCSRF)
+	if noCSRFRec.Code != http.StatusForbidden {
+		t.Fatalf("POST /settings/rss/rotate without CSRF = %d, want 403", noCSRFRec.Code)
+	}
+
+	rotJSONReq := httptest.NewRequest(http.MethodPost, "/settings/rss/rotate", strings.NewReader("{}"))
+	rotJSONReq.Header.Set("Content-Type", "application/json")
+	rotJSONReq.Header.Set("Accept", "application/json")
+	rotJSONReq.Header.Set("X-CSRF-Token", csrfToken)
+	rotJSONReq.AddCookie(sessCookie)
+	rotJSONReq.AddCookie(csrfCookie)
+	rotJSONRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rotJSONRec, rotJSONReq)
+	if rotJSONRec.Code != http.StatusOK {
+		t.Fatalf("JSON POST /settings/rss/rotate = %d, body=%s", rotJSONRec.Code, rotJSONRec.Body.String())
+	}
+	var rotPayload struct {
+		RSSURL   string `json:"rss_url"`
+		RSSToken string `json:"rss_token"`
+	}
+	if err := json.Unmarshal(rotJSONRec.Body.Bytes(), &rotPayload); err != nil {
+		t.Fatalf("decode rotate response: %v", err)
+	}
+	if rotPayload.RSSToken == "" || rotPayload.RSSToken == user.RSSToken {
+		t.Fatalf("unexpected rotated token: %+v", rotPayload)
+	}
+	if rotPayload.RSSURL != "https://viewthen.com/rss/"+rotPayload.RSSToken+".xml" {
+		t.Fatalf("unexpected rotated url: %q", rotPayload.RSSURL)
+	}
+
+	// Old URL returns 404 without Set-Cookie.
+	oldReq := httptest.NewRequest(http.MethodGet, rssPath, nil)
+	oldRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(oldRec, oldReq)
+	if oldRec.Code != http.StatusNotFound {
+		t.Fatalf("GET old RSS URL after rotation = %d, want 404", oldRec.Code)
+	}
+	if len(oldRec.Result().Cookies()) != 0 {
+		t.Fatalf("404 RSS emitted Set-Cookie: %v", oldRec.Header().Values("Set-Cookie"))
+	}
+
+	// New URL returns 200 OK without Set-Cookie.
+	newReq := httptest.NewRequest(http.MethodGet, "/rss/"+rotPayload.RSSToken+".xml", nil)
+	newRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(newRec, newReq)
+	if newRec.Code != http.StatusOK {
+		t.Fatalf("GET rotated RSS URL = %d, want 200", newRec.Code)
+	}
+	if len(newRec.Result().Cookies()) != 0 {
+		t.Fatalf("rotated RSS emitted Set-Cookie: %v", newRec.Header().Values("Set-Cookie"))
+	}
+
+	// Non-JS form POST redirects 303 to /settings?saved=1 and rotates again.
+	form := url.Values{"csrf_token": {csrfToken}}
+	rotFormReq := httptest.NewRequest(http.MethodPost, "/settings/rss/rotate", strings.NewReader(form.Encode()))
+	rotFormReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	rotFormReq.AddCookie(sessCookie)
+	rotFormReq.AddCookie(csrfCookie)
+	rotFormRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rotFormRec, rotFormReq)
+	if rotFormRec.Code != http.StatusSeeOther || rotFormRec.Header().Get("Location") != "/settings?saved=1" {
+		t.Fatalf("form POST /settings/rss/rotate = (%d, %q), want (303, /settings?saved=1)", rotFormRec.Code, rotFormRec.Header().Get("Location"))
+	}
+	prevNewReq := httptest.NewRequest(http.MethodGet, "/rss/"+rotPayload.RSSToken+".xml", nil)
+	prevNewRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(prevNewRec, prevNewReq)
+	if prevNewRec.Code != http.StatusNotFound {
+		t.Fatalf("GET previous rotated URL after form rotation = %d, want 404", prevNewRec.Code)
 	}
 }

@@ -3,12 +3,16 @@ package rss
 import (
 	"context"
 	"encoding/xml"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"os"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/chitudorin/viewthen/internal/db"
 	"github.com/chitudorin/viewthen/internal/store"
 )
 
@@ -330,5 +334,186 @@ func TestHandlerValidationAndNotFound(t *testing.T) {
 	}
 	if !strings.Contains(okRec.Body.String(), "ViewThen — 2013 Subscriptions") {
 		t.Fatalf("expected DefaultYear 2013 in feed title")
+	}
+}
+
+const defaultRSSTestDatabaseURL = "postgres://viewthen:viewthen@127.0.0.1:5432/viewthen_test?sslmode=disable"
+
+func openRSSTestStore(t *testing.T) *store.Store {
+	t.Helper()
+	dsn := strings.TrimSpace(os.Getenv("TEST_DATABASE_URL"))
+	if dsn == "" {
+		dsn = defaultRSSTestDatabaseURL
+	}
+	u, err := url.Parse(dsn)
+	if err != nil {
+		t.Fatalf("invalid TEST_DATABASE_URL %q: %v", dsn, err)
+	}
+	if strings.TrimPrefix(u.Path, "/") == "viewthen" {
+		t.Fatalf("refusing to run destructive tests against main database %q", dsn)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	pool, err := db.Open(ctx, dsn)
+	if err != nil {
+		t.Fatalf("open test db: %v", err)
+	}
+	t.Cleanup(pool.Close)
+
+	if err := db.Migrate(ctx, pool); err != nil {
+		t.Fatalf("migrate test db: %v", err)
+	}
+
+	_, err = pool.Exec(ctx, `
+		TRUNCATE TABLE
+			channel_similarities,
+			discovery_impressions,
+			digest_logs,
+			index_jobs,
+			quota_usage,
+			watch_later,
+			watch_state,
+			user_subscriptions,
+			videos,
+			channels,
+			sessions,
+			users
+		RESTART IDENTITY CASCADE
+	`)
+	if err != nil {
+		t.Fatalf("truncate test tables: %v", err)
+	}
+
+	return store.New(pool)
+}
+
+func TestHandlerPostgresIntegration_CapETagAndRotation(t *testing.T) {
+	st := openRSSTestStore(t)
+	ctx := context.Background()
+	fixedNow := time.Date(2026, 11, 24, 15, 0, 0, 0, time.UTC)
+
+	user, err := st.UpsertGoogleUser(ctx, store.UpsertGoogleUserParams{
+		Email:       "rss-pg@example.com",
+		DisplayName: "RSS Tester",
+	})
+	if err != nil {
+		t.Fatalf("UpsertGoogleUser: %v", err)
+	}
+
+	// Seed 25 subscribed channels (ordered UC...01 .. UC...25) with 1 video each in window.
+	var videos []store.Video
+	for i := 1; i <= 25; i++ {
+		chID := fmt.Sprintf("UC%022d", i)
+		if _, err := st.UpsertChannel(ctx, store.Channel{
+			ID:          chID,
+			Title:       fmt.Sprintf("Channel %02d", i),
+			IndexStatus: "ready",
+		}); err != nil {
+			t.Fatalf("UpsertChannel %d: %v", i, err)
+		}
+		if err := st.SubscribeWithCap(ctx, user.ID, chID, 0); err != nil {
+			t.Fatalf("SubscribeWithCap %d: %v", i, err)
+		}
+		videos = append(videos, store.Video{
+			ID:              fmt.Sprintf("vid_%07d", i),
+			ChannelID:       chID,
+			Title:           fmt.Sprintf("Video %02d", i),
+			PublishedAt:     time.Date(2013, 11, 24, 12, 0, 0, 0, time.UTC).Add(-time.Duration(i) * time.Minute),
+			DurationSeconds: 120 + i,
+		})
+	}
+	if err := st.UpsertVideos(ctx, videos); err != nil {
+		t.Fatalf("UpsertVideos: %v", err)
+	}
+
+	// Free plan (SelfHosted=false) caps RSS to first 20 channels.
+	freeMux := http.NewServeMux()
+	NewHandler(HandlerConfig{
+		Store:      st,
+		AppBaseURL: "https://viewthen.com",
+		SelfHosted: false,
+		Now:        func() time.Time { return fixedNow },
+	}).RegisterRoutes(freeMux)
+
+	req1 := httptest.NewRequest(http.MethodGet, "/rss/"+user.RSSToken+".xml", nil)
+	rec1 := httptest.NewRecorder()
+	freeMux.ServeHTTP(rec1, req1)
+	if rec1.Code != http.StatusOK {
+		t.Fatalf("GET free RSS = %d, want 200", rec1.Code)
+	}
+	var freeFeed Feed
+	if err := xml.Unmarshal(rec1.Body.Bytes(), &freeFeed); err != nil {
+		t.Fatalf("decode free RSS: %v", err)
+	}
+	if len(freeFeed.Entries) != 20 {
+		t.Fatalf("free RSS entries = %d, want 20", len(freeFeed.Entries))
+	}
+	for _, e := range freeFeed.Entries {
+		if strings.HasSuffix(e.Author.Name, "21") || strings.HasSuffix(e.Author.Name, "25") {
+			t.Fatalf("free RSS included channel beyond 20-cap: %q", e.Author.Name)
+		}
+	}
+
+	// SelfHosted=true includes all 25 channels.
+	shMux := http.NewServeMux()
+	NewHandler(HandlerConfig{
+		Store:      st,
+		AppBaseURL: "https://viewthen.com",
+		SelfHosted: true,
+		Now:        func() time.Time { return fixedNow },
+	}).RegisterRoutes(shMux)
+	shReq := httptest.NewRequest(http.MethodGet, "/rss/"+user.RSSToken+".xml", nil)
+	shRec := httptest.NewRecorder()
+	shMux.ServeHTTP(shRec, shReq)
+	if shRec.Code != http.StatusOK {
+		t.Fatalf("GET self-hosted RSS = %d, want 200", shRec.Code)
+	}
+	var shFeed Feed
+	if err := xml.Unmarshal(shRec.Body.Bytes(), &shFeed); err != nil {
+		t.Fatalf("decode self-hosted RSS: %v", err)
+	}
+	if len(shFeed.Entries) != 25 {
+		t.Fatalf("self-hosted RSS entries = %d, want 25", len(shFeed.Entries))
+	}
+
+	// Inserting a new video in window changes ETag.
+	etag1 := rec1.Header().Get("ETag")
+	if err := st.UpsertVideos(ctx, []store.Video{{
+		ID:          "vid_new_001",
+		ChannelID:   "UC0000000000000000000001",
+		Title:       "Brand New Projected Upload",
+		PublishedAt: time.Date(2013, 11, 24, 14, 0, 0, 0, time.UTC),
+	}}); err != nil {
+		t.Fatalf("UpsertVideos new: %v", err)
+	}
+	req2 := httptest.NewRequest(http.MethodGet, "/rss/"+user.RSSToken+".xml", nil)
+	req2.Header.Set("If-None-Match", etag1)
+	rec2 := httptest.NewRecorder()
+	freeMux.ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("GET after new video with old ETag = %d, want 200", rec2.Code)
+	}
+	if rec2.Header().Get("ETag") == etag1 {
+		t.Fatal("ETag did not change after new video insertion")
+	}
+
+	// Rotating token invalidates old URL.
+	newToken, err := st.RotateRSSToken(ctx, user.ID)
+	if err != nil {
+		t.Fatalf("RotateRSSToken: %v", err)
+	}
+	oldReq := httptest.NewRequest(http.MethodGet, "/rss/"+user.RSSToken+".xml", nil)
+	oldRec := httptest.NewRecorder()
+	freeMux.ServeHTTP(oldRec, oldReq)
+	if oldRec.Code != http.StatusNotFound {
+		t.Fatalf("old token after rotate = %d, want 404", oldRec.Code)
+	}
+	newReq := httptest.NewRequest(http.MethodGet, "/rss/"+newToken+".xml", nil)
+	newRec := httptest.NewRecorder()
+	freeMux.ServeHTTP(newRec, newReq)
+	if newRec.Code != http.StatusOK {
+		t.Fatalf("new token after rotate = %d, want 200", newRec.Code)
 	}
 }
