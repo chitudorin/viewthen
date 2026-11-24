@@ -1,0 +1,85 @@
+{{define "masthead"}}
+<header id="yt-masthead-container">
+  <div id="yt-masthead">
+    <div class="masthead-left">
+      <button id="guide-toggle-btn" type="button" class="yt-icon-btn" title="Guide" aria-label="Toggle Guide">
+        <svg viewBox="0 0 18 14" width="16" height="12" aria-hidden="true">
+          <rect y="0" width="18" height="2" fill="currentColor" />
+          <rect y="6" width="18" height="2" fill="currentColor" />
+          <rect y="12" width="18" height="2" fill="currentColor" />
+        </svg>
+        <span class="guide-caret"></span>
+      </button>
+
+      <a href="{{if .IsAuthenticated}}/subscriptions{{else}}/{{end}}" class="vt-logo-link" title="ViewThen">
+        {{template "logo" .}}
+      </a>
+    </div>
+
+    {{if .ShowSearch}}
+    <form id="masthead-search" method="get" action="/subscriptions" role="search">
+      {{if .ActiveFilter}}<input type="hidden" name="filter" value="{{.ActiveFilter}}">{{end}}
+      {{if .ActiveChannelID}}<input type="hidden" name="channel" value="{{.ActiveChannelID}}">{{end}}
+      {{if eq .ViewMode "grid"}}<input type="hidden" name="view" value="grid">{{end}}
+      <div class="search-input-wrap">
+        <input type="text" id="masthead-search-term" name="q" value="{{.SearchQuery}}" placeholder="Search subscriptions" autocomplete="off" aria-label="Search subscriptions" />
+      </div>
+      <button type="submit" id="search-btn" class="yt-btn yt-btn-default" title="Search" aria-label="Search">
+        <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+          <path d="M11.4 10.2l3.4 3.4-1.2 1.2-3.4-3.4a5.8 5.8 0 111.2-1.2zM6.5 10.8a4.3 4.3 0 100-8.6 4.3 4.3 0 000 8.6z" fill="#555" />
+        </svg>
+      </button>
+    </form>
+    {{end}}
+
+    <div class="masthead-right">
+      {{if .IsAuthenticated}}
+      <a href="/subscriptions" class="masthead-nav-link">Subscriptions</a>
+      <a href="/settings" class="masthead-nav-link">Settings</a>
+      <div class="account-menu-wrap">
+        <button type="button" id="account-btn" class="account-avatar-btn" title="Account" aria-label="Account menu">
+          <span class="user-avatar-box">
+            {{if .User.AvatarURL}}<img src="{{.User.AvatarURL}}" alt="" />{{else}}{{.UserInitial}}{{end}}
+          </span>
+        </button>
+        <div id="account-dropdown" class="yt-dropdown" hidden>
+          <div class="account-dropdown-head">
+            <span class="user-avatar-box user-avatar-lg">
+              {{if .User.AvatarURL}}<img src="{{.User.AvatarURL}}" alt="" />{{else}}{{.UserInitial}}{{end}}
+            </span>
+            <div>
+              <div class="account-name">{{.DisplayName}}</div>
+              <div class="account-email">{{.User.Email}}</div>
+              <span class="account-plan-badge">{{.PlanLabel}}</span>
+            </div>
+          </div>
+          <div class="dropdown-divider"></div>
+          <a href="/subscriptions" class="dropdown-item">Subscriptions</a>
+          <a href="/settings" class="dropdown-item">Settings</a>
+          {{if .RSSURL}}
+          <button type="button" class="dropdown-item" id="dd-copy-rss-btn">Copy private RSS URL</button>
+          {{end}}
+          {{if eq .Page "subscriptions"}}
+          <button type="button" class="dropdown-item" id="dd-open-email-btn">
+            <span>Daily email digest</span>
+            <span class="dropdown-meta">{{.DigestHourLabel}}</span>
+          </button>
+          <button type="button" class="dropdown-item" id="dd-open-csv-btn">Import subscriptions.csv</button>
+          {{end}}
+          <div class="dropdown-divider"></div>
+          <form method="post" action="/auth/logout">
+            <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+            <button type="submit" class="dropdown-item">Sign out</button>
+          </form>
+        </div>
+      </div>
+      {{else}}
+      <a href="/auth/google" class="yt-btn yt-btn-primary yt-btn-sm">Sign in with Google</a>
+      {{if .SelfHosted}}
+      <a href="/auth/dev-login" class="vt-dev-login-link">Self-hosted sign in</a>
+      {{end}}
+      {{end}}
+    </div>
+  </div>
+</header>
+{{end}}

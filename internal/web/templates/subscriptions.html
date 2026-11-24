@@ -1,0 +1,261 @@
+{{define "guide"}}
+<div class="guide-section">
+  <ul class="guide-list">
+    <li>
+      <a href="/subscriptions" class="guide-item{{if and (ne .ActiveFilter "watch-later") (eq .ActiveChannelID "")}} is-active{{end}}">
+        <span class="guide-icon">
+          <svg viewBox="0 0 16 16" width="15" height="15"><path d="M2 3h12v1.5H2V3zm1.5-2h9v1.2h-9V1zM1 5.5h14v9H1v-9zm5.5 2.2v4.6l4-2.3-4-2.3z" fill="currentColor"/></svg>
+        </span>
+        <span class="guide-label">My Subscriptions</span>
+      </a>
+    </li>
+    <li>
+      <a href="{{.WatchLaterTabHref}}" class="guide-item{{if eq .ActiveFilter "watch-later"}} is-active{{end}}">
+        <span class="guide-icon">
+          <svg viewBox="0 0 16 16" width="15" height="15"><path d="M8 1.5a6.5 6.5 0 100 13 6.5 6.5 0 000-13zm.7 3.2v3.6l2.6 1.5-.7 1.1L7.3 9V4.7h1.4z" fill="currentColor"/></svg>
+        </span>
+        <span class="guide-label">Watch Later</span>
+        <span class="guide-count" id="guide-wl-count">{{if gt .WatchLaterCount 0}}{{.WatchLaterCount}}{{end}}</span>
+      </a>
+    </li>
+    <li>
+      <a href="/?view=home" class="guide-item">
+        <span class="guide-icon">
+          <svg viewBox="0 0 16 16" width="15" height="15"><path d="M8 1.5L1 7.5h2v6.5h4v-4h2v4h4V7.5h2L8 1.5z" fill="currentColor"/></svg>
+        </span>
+        <span class="guide-label">Trending</span>
+      </a>
+    </li>
+  </ul>
+</div>
+
+<div class="guide-divider"></div>
+
+<div class="guide-section">
+  <div class="guide-section-header">
+    <span>SUBSCRIPTIONS</span>
+    <span class="guide-section-meta">{{len .Subscriptions}}</span>
+  </div>
+  <ul class="guide-list">
+    {{range .Subscriptions}}
+    <li>
+      <a href="{{.FilterHref}}" class="guide-item{{if .IsActive}} is-active{{end}}">
+        {{if .ThumbnailURL}}<img class="guide-avatar" src="{{.ThumbnailURL}}" alt="" loading="lazy" />{{else}}<span class="guide-avatar"></span>{{end}}
+        <span class="guide-label">{{if .Title}}{{.Title}}{{else}}{{.ID}}{{end}}</span>
+      </a>
+    </li>
+    {{end}}
+  </ul>
+</div>
+
+<div class="guide-divider"></div>
+
+<div class="guide-section">
+  <ul class="guide-list">
+    <li>
+      <button type="button" class="guide-item" id="guide-import-csv-btn">
+        <span class="guide-icon">+</span>
+        <span class="guide-label">Import subscriptions.csv</span>
+      </button>
+    </li>
+    <li>
+      <button type="button" class="guide-item" id="guide-email-digest-btn">
+        <span class="guide-icon">&#9993;</span>
+        <span class="guide-label">Daily email preview</span>
+      </button>
+    </li>
+    <li>
+      <a href="/settings" class="guide-item">
+        <span class="guide-icon">&#9881;</span>
+        <span class="guide-label">Settings</span>
+      </a>
+    </li>
+  </ul>
+</div>
+{{end}}
+
+{{define "content"}}
+<div class="content-columns">
+  <section class="primary-col yt-card">
+    <div class="subs-header-bar">
+      <div class="subs-header-left">
+        <h1 class="subs-page-title">Subscriptions</h1>
+        <span class="subs-date-inline">
+          <span>{{.ProjectedMonthDay}},</span>
+          <select id="subs-year-select" class="subs-year-select" aria-label="Choose replay year">
+            {{range .Years}}
+            <option value="{{.}}"{{if eq . $.SelectedYear}} selected{{end}}>{{.}}</option>
+            {{end}}
+          </select>
+        </span>
+        {{if not .AllReady}}
+        <span class="vt-status-pill" id="subs-indexing-pill" data-needs-poll="{{.NeedsPoll}}">{{.StatusSummary}}</span>
+        {{end}}
+      </div>
+      <div class="subs-header-right">
+        <button type="button" class="yt-btn yt-btn-default yt-btn-sm" id="toolbar-import-csv-btn">Import CSV</button>
+      </div>
+    </div>
+
+    <div class="subs-toolbar">
+      <div class="subs-toolbar-left">
+        <div class="subs-filter-tabs" role="tablist" aria-label="Feed filter">
+          <a href="{{.AllTabHref}}" class="subs-filter-btn{{if eq .ActiveFilter "all"}} is-active{{end}}">All</a>
+          <a href="{{.UnwatchedTabHref}}" class="subs-filter-btn{{if eq .ActiveFilter "unwatched"}} is-active{{end}}">Unwatched</a>
+          <a href="{{.WatchLaterTabHref}}" class="subs-filter-btn{{if eq .ActiveFilter "watch-later"}} is-active{{end}}">Watch Later</a>
+        </div>
+        {{if .ActiveChannelID}}
+        <span id="subs-channel-chip" class="channel-filter-chip">
+          <strong>{{.ActiveChannelName}}</strong>
+          <a href="{{.ClearChannelHref}}" title="Clear channel filter" aria-label="Clear channel filter">&times;</a>
+        </span>
+        {{end}}
+      </div>
+
+      <div class="subs-toolbar-right">
+        <div class="view-toggle-group" role="group" aria-label="View mode">
+          <a href="{{.ListViewHref}}" class="yt-btn yt-btn-default view-mode-btn{{if ne .ViewMode "grid"}} is-active{{end}}" title="List view" aria-label="List view">
+            <svg viewBox="0 0 14 14" width="12" height="12"><rect y="1" width="14" height="2" fill="currentColor"/><rect y="6" width="14" height="2" fill="currentColor"/><rect y="11" width="14" height="2" fill="currentColor"/></svg>
+          </a>
+          <a href="{{.GridViewHref}}" class="yt-btn yt-btn-default view-mode-btn{{if eq .ViewMode "grid"}} is-active{{end}}" title="Grid view" aria-label="Grid view">
+            <svg viewBox="0 0 14 14" width="12" height="12"><rect x="1" y="1" width="5" height="5" fill="currentColor"/><rect x="8" y="1" width="5" height="5" fill="currentColor"/><rect x="1" y="8" width="5" height="5" fill="currentColor"/><rect x="8" y="8" width="5" height="5" fill="currentColor"/></svg>
+          </a>
+        </div>
+      </div>
+    </div>
+
+    {{if .FeedGroups}}
+      {{range .FeedGroups}}
+      <div class="subs-group-header">
+        <span>{{.Label}}</span>
+      </div>
+      {{if eq $.ViewMode "grid"}}
+      <div class="subs-grid-section">
+        {{range .Videos}}
+        <article class="subs-grid-card{{if .Watched}} is-watched{{end}}" data-video-id="{{.ID}}">
+          <div class="yt-thumb-wrap">
+            <a class="yt-thumb-link js-video-link" data-video-id="{{.ID}}" href="https://www.youtube.com/watch?v={{.ID}}" target="_blank" rel="noopener">
+              <img src="https://i.ytimg.com/vi/{{.ID}}/mqdefault.jpg" alt="{{.Title}}" loading="lazy" />
+              {{if .DurationText}}<span class="yt-duration">{{.DurationText}}</span>{{end}}
+              {{if .Watched}}<span class="yt-watched-overlay"><span class="yt-watched-tag">Watched</span></span>{{end}}
+            </a>
+            <button type="button" class="yt-wl-btn js-wl-btn{{if .InWatchLater}} is-queued{{end}}" data-video-id="{{.ID}}" aria-pressed="{{if .InWatchLater}}true{{else}}false{{end}}" title="Watch Later">{{if .InWatchLater}}&#10003;{{else}}&#128339;{{end}}</button>
+          </div>
+          <a class="yt-title-link js-video-link" data-video-id="{{.ID}}" href="https://www.youtube.com/watch?v={{.ID}}" target="_blank" rel="noopener">{{.Title}}</a>
+          <div class="yt-meta-line"><a class="yt-channel-link" href="{{.ChannelFilterHref}}">{{.ChannelTitle}}</a></div>
+          <div class="yt-meta-line">{{if .ViewCountText}}{{.ViewCountText}} &middot; {{end}}{{.PublishedText}}</div>
+        </article>
+        {{end}}
+      </div>
+      {{else}}
+      <div>
+        {{range .Videos}}
+        <article class="sub-feed-item{{if .Watched}} is-watched{{end}}" data-video-id="{{.ID}}">
+          <div class="sub-item-actor-row">
+            <div class="sub-actor-left">
+              {{if .ChannelThumbnailURL}}<img class="sub-actor-avatar" src="{{.ChannelThumbnailURL}}" alt="" loading="lazy" />{{else}}<span class="sub-actor-avatar"></span>{{end}}
+              <a class="sub-actor-name" href="{{.ChannelFilterHref}}">{{.ChannelTitle}}</a>
+              <span>uploaded a video</span>
+            </div>
+            <div class="sub-actor-right">
+              <span>{{.PublishedText}}</span>
+              <button type="button" class="sub-dismiss-btn js-hide-btn" data-video-id="{{.ID}}" title="Hide video" aria-label="Hide video">&times;</button>
+            </div>
+          </div>
+          <div class="sub-item-body">
+            <div class="sub-item-thumb-col">
+              <div class="yt-thumb-wrap">
+                <a class="yt-thumb-link js-video-link" data-video-id="{{.ID}}" href="https://www.youtube.com/watch?v={{.ID}}" target="_blank" rel="noopener">
+                  <img src="https://i.ytimg.com/vi/{{.ID}}/mqdefault.jpg" alt="{{.Title}}" loading="lazy" />
+                  {{if .DurationText}}<span class="yt-duration">{{.DurationText}}</span>{{end}}
+                  {{if .Watched}}<span class="yt-watched-overlay"><span class="yt-watched-tag">Watched</span></span>{{end}}
+                </a>
+                <button type="button" class="yt-wl-btn js-wl-btn{{if .InWatchLater}} is-queued{{end}}" data-video-id="{{.ID}}" aria-pressed="{{if .InWatchLater}}true{{else}}false{{end}}" title="Watch Later">{{if .InWatchLater}}&#10003;{{else}}&#128339;{{end}}</button>
+              </div>
+            </div>
+            <div class="sub-item-info-col">
+              <a class="yt-title-link js-video-link" data-video-id="{{.ID}}" href="https://www.youtube.com/watch?v={{.ID}}" target="_blank" rel="noopener">{{.Title}}</a>
+              <div class="yt-meta-line">{{if .ViewCountText}}{{.ViewCountText}} &middot; {{end}}{{.PublishedText}}</div>
+              <div class="sub-item-actions">
+                <button type="button" class="inline-action-btn js-watch-btn" data-video-id="{{.ID}}" data-watched="{{if .Watched}}true{{else}}false{{end}}">{{if .Watched}}Mark unwatched{{else}}Mark watched{{end}}</button>
+                <span class="action-sep">&middot;</span>
+                <button type="button" class="inline-action-btn js-wl-btn{{if .InWatchLater}} is-queued{{end}}" data-video-id="{{.ID}}" data-label-mode="text">{{if .InWatchLater}}In Watch Later{{else}}Watch Later{{end}}</button>
+                <span class="action-sep">&middot;</span>
+                <button type="button" class="inline-action-btn js-hide-btn" data-video-id="{{.ID}}">Hide</button>
+              </div>
+            </div>
+          </div>
+        </article>
+        {{end}}
+      </div>
+      {{end}}
+      {{end}}
+    {{else}}
+    <div class="empty-feed-box">
+      {{if eq (len .Subscriptions) 0}}
+      <h3>No subscriptions yet</h3>
+      <p>Import your YouTube Takeout <code>subscriptions.csv</code> to build your chronological feed.</p>
+      <button type="button" class="yt-btn yt-btn-primary js-open-csv">Import subscriptions.csv</button>
+      {{else}}
+      <h3>No uploads in this window</h3>
+      <p>No cached videos matched your filters for {{.ProjectedDateLabel}}. Try another year or filter.</p>
+      {{end}}
+    </div>
+    {{end}}
+
+    {{if .Discovery}}
+    <div class="also-uploaded-shelf" id="also-uploaded-shelf">
+      <div class="shelf-header">
+        <div class="shelf-header-left">
+          <h2 class="shelf-title">Also uploaded on {{.ProjectedDateLabel}}</h2>
+        </div>
+      </div>
+      <div class="also-grid-3">
+        {{range .Discovery}}
+        <article class="also-card">
+          <div class="yt-thumb-wrap">
+            <a class="yt-thumb-link" href="https://www.youtube.com/watch?v={{.VideoID}}" target="_blank" rel="noopener">
+              <img src="https://i.ytimg.com/vi/{{.VideoID}}/mqdefault.jpg" alt="{{.VideoTitle}}" loading="lazy" />
+              {{if .DurationText}}<span class="yt-duration">{{.DurationText}}</span>{{end}}
+            </a>
+          </div>
+          <a class="yt-title-link" href="https://www.youtube.com/watch?v={{.VideoID}}" target="_blank" rel="noopener">{{.VideoTitle}}</a>
+          <div class="yt-meta-line">{{.ChannelTitle}}{{if .ViewCountText}} &middot; {{.ViewCountText}}{{end}}</div>
+          {{if .Reason}}<div class="also-reason">{{.Reason}}</div>{{end}}
+          <div class="also-card-footer">
+            <button type="button" class="yt-sub-btn js-subscribe-btn" data-channel-id="{{.ChannelID}}" data-channel-title="{{.ChannelTitle}}">+ Subscribe</button>
+          </div>
+        </article>
+        {{end}}
+      </div>
+    </div>
+    {{end}}
+  </section>
+
+  <aside class="secondary-col" aria-label="RSS and Email Delivery">
+    <div class="yt-card side-card">
+      <div class="side-card-header">
+        <h3>RSS &amp; Email</h3>
+        <span class="side-plan-meta">{{.PlanLabel}}</span>
+      </div>
+
+      <div class="side-field-label">Private RSS feed</div>
+      <div class="rss-copy-row">
+        <input type="text" class="rss-input" id="side-rss-input" readonly value="{{.RSSURL}}" aria-label="Private RSS URL" />
+        <button type="button" class="yt-btn yt-btn-default yt-btn-sm" id="side-copy-rss-btn" style="border-radius:0 2px 2px 0;">Copy</button>
+      </div>
+
+      <div class="side-digest-row">
+        <div>
+          <div class="side-field-label" style="margin-bottom:0;">Daily email digest</div>
+          <div class="side-sub-note">{{.DigestStatusText}}</div>
+          {{if not .CanUseDigest}}
+          <div style="margin-top:4px;"><a href="/settings" style="font-size:11px;font-weight:bold;">Upgrade to Pro &mdash; $24/year</a></div>
+          {{end}}
+        </div>
+        <button type="button" class="yt-btn yt-btn-default yt-btn-sm" id="side-preview-email-btn">Preview</button>
+      </div>
+    </div>
+  </aside>
+</div>
+{{end}}
