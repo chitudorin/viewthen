@@ -5,9 +5,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"net/http"
+	"net/http/cookiejar"
+	"net/url"
 	"os"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -278,6 +282,156 @@ func TestServeWithDatabaseReadiness(t *testing.T) {
 		t.Fatalf("unhealthy /healthz = (%d, %q), want (503, \"unavailable\")", resp.StatusCode, payload.Status)
 	}
 
+	serveCancel()
+	if err := <-errCh; err != nil {
+		t.Fatalf("srv.Serve returned error: %v", err)
+	}
+}
+
+func TestServeAuthEndToEnd(t *testing.T) {
+	dsn := strings.TrimSpace(os.Getenv("TEST_DATABASE_URL"))
+	if dsn == "" {
+		dsn = "postgres://viewthen:viewthen@127.0.0.1:5432/viewthen_test?sslmode=disable"
+	}
+	parsed, err := url.Parse(dsn)
+	if err != nil {
+		t.Fatalf("invalid TEST_DATABASE_URL: %v", err)
+	}
+	if strings.TrimPrefix(parsed.Path, "/") == "viewthen" {
+		t.Fatalf("refusing to run destructive test against main database %q", dsn)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	pool, err := openAndMigrate(ctx, dsn)
+	if err != nil {
+		t.Fatalf("openAndMigrate failed: %v", err)
+	}
+	defer pool.Close()
+
+	if _, err := pool.Exec(ctx, `TRUNCATE TABLE sessions, users RESTART IDENTITY CASCADE`); err != nil {
+		t.Fatalf("truncate tables: %v", err)
+	}
+
+	cfg := validTestConfig()
+	cfg.DatabaseURL = dsn
+	cfg.SelfHosted = true
+	srv := newServeServer(cfg, pool)
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen ephemeral port: %v", err)
+	}
+
+	serveCtx, serveCancel := context.WithCancel(ctx)
+	defer serveCancel()
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- srv.Serve(serveCtx, ln)
+	}()
+
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		t.Fatalf("cookiejar: %v", err)
+	}
+	tr := &http.Transport{DisableKeepAlives: true}
+	defer tr.CloseIdleConnections()
+	client := &http.Client{
+		Timeout:   3 * time.Second,
+		Transport: tr,
+		Jar:       jar,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	baseURL := "http://" + ln.Addr().String()
+
+	// Unauthenticated /subscriptions redirects 303 to /.
+	resp, err := client.Get(baseURL + "/subscriptions")
+	if err != nil {
+		t.Fatalf("GET /subscriptions: %v", err)
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusSeeOther || resp.Header.Get("Location") != "/" {
+		t.Fatalf("unauthenticated /subscriptions = (%d, %q), want (303, /)", resp.StatusCode, resp.Header.Get("Location"))
+	}
+
+	// GET /auth/dev-login renders form with CSRF token.
+	resp, err = client.Get(baseURL + "/auth/dev-login")
+	if err != nil {
+		t.Fatalf("GET /auth/dev-login: %v", err)
+	}
+	var bodyBuf bytes.Buffer
+	_, _ = bodyBuf.ReadFrom(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /auth/dev-login status = %d, want 200", resp.StatusCode)
+	}
+	re := regexp.MustCompile(`name="csrf_token"\s+value="([^"]+)"`)
+	m := re.FindStringSubmatch(bodyBuf.String())
+	if len(m) != 2 {
+		t.Fatalf("missing csrf_token in dev-login page: %s", bodyBuf.String())
+	}
+
+	// POST /auth/dev-login signs in and redirects to /subscriptions.
+	resp, err = client.PostForm(baseURL+"/auth/dev-login", url.Values{
+		"csrf_token":   {m[1]},
+		"email":        {"e2e@example.com"},
+		"display_name": {"E2E User"},
+	})
+	if err != nil {
+		t.Fatalf("POST /auth/dev-login: %v", err)
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusSeeOther || resp.Header.Get("Location") != "/subscriptions" {
+		t.Fatalf("POST /auth/dev-login = (%d, %q), want (303, /subscriptions)", resp.StatusCode, resp.Header.Get("Location"))
+	}
+
+	// Authenticated GET /subscriptions returns 200 HTML with sign-out form.
+	resp, err = client.Get(baseURL + "/subscriptions")
+	if err != nil {
+		t.Fatalf("authenticated GET /subscriptions: %v", err)
+	}
+	bodyBuf.Reset()
+	_, _ = bodyBuf.ReadFrom(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !strings.Contains(bodyBuf.String(), "E2E User") {
+		t.Fatalf("authenticated /subscriptions = (%d, %s)", resp.StatusCode, bodyBuf.String())
+	}
+	logoutMatch := re.FindStringSubmatch(bodyBuf.String())
+	if len(logoutMatch) != 2 {
+		t.Fatalf("missing csrf_token in /subscriptions sign-out form")
+	}
+
+	// POST /auth/logout signs out and invalidates /auth/me.
+	resp, err = client.PostForm(baseURL+"/auth/logout", url.Values{
+		"csrf_token": {logoutMatch[1]},
+	})
+	if err != nil {
+		t.Fatalf("POST /auth/logout: %v", err)
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusSeeOther || resp.Header.Get("Location") != "/" {
+		t.Fatalf("POST /auth/logout = (%d, %q), want (303, /)", resp.StatusCode, resp.Header.Get("Location"))
+	}
+
+	req, _ := http.NewRequest(http.MethodGet, baseURL+"/auth/me", nil)
+	req.Header.Set("Accept", "application/json")
+	resp, err = client.Do(req)
+	if err != nil {
+		t.Fatalf("GET /auth/me after logout: %v", err)
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("GET /auth/me after logout = %d, want 401", resp.StatusCode)
+	}
+
+	tr.CloseIdleConnections()
 	serveCancel()
 	if err := <-errCh; err != nil {
 		t.Fatalf("srv.Serve returned error: %v", err)
