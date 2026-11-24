@@ -405,7 +405,7 @@ const previewModalSource = `<div class="vt-modal" role="dialog" aria-modal="true
   </div>
   <div class="vt-modal-body">
     <div id="digest-sample-status" class="vt-notice" hidden></div>
-    <iframe class="vt-digest-preview-frame" title="Daily email digest preview" sandbox="" srcdoc="{{.HTMLBody}}"></iframe>
+    <iframe class="vt-digest-preview-frame" title="Daily email digest preview" sandbox="allow-popups allow-popups-to-escape-sandbox" srcdoc="{{.HTMLBody}}"></iframe>
   </div>
   <div class="vt-modal-foot">
     <a href="/settings" class="yt-btn yt-btn-default">Email Settings</a>
