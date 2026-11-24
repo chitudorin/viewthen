@@ -164,6 +164,28 @@ func (s *Store) GetChannel(ctx context.Context, id string) (Channel, error) {
 	return scanChannel(row)
 }
 
+// UpdateChannelIndexProgress updates a channel's indexing status, pagination
+// checkpoint, optional lastIndexedAt timestamp, and last error.
+func (s *Store) UpdateChannelIndexProgress(ctx context.Context, channelID, indexStatus, nextPageToken string, pagesFetched int, lastIndexedAt *time.Time, lastError string) error {
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE channels
+		SET index_status = $2,
+			next_page_token = $3,
+			pages_fetched = $4,
+			last_indexed_at = COALESCE($5, last_indexed_at),
+			last_error = $6,
+			updated_at = NOW()
+		WHERE id = $1
+	`, channelID, indexStatus, nextPageToken, pagesFetched, lastIndexedAt, lastError)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
 // ListStaleChannelsForRefresh returns channels whose metadata has never been
 // refreshed or was refreshed before now - olderThan, oldest first.
 func (s *Store) ListStaleChannelsForRefresh(ctx context.Context, olderThan time.Duration, limit int) ([]Channel, error) {

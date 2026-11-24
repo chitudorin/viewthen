@@ -165,7 +165,7 @@ func TestGoogleOAuthFlowAndLogout(t *testing.T) {
 	t.Run("happy path login, /auth/me, and logout invalidating session", func(t *testing.T) {
 		userinfoPayload = map[string]any{
 			"sub":            "google-sub-001",
-			"email":          "alice@example.com",
+			"email":          "  Alice@Example.COM  ",
 			"email_verified": true,
 			"name":           "Alice",
 			"picture":        "https://example.com/alice.png",

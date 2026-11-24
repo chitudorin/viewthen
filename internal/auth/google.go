@@ -263,7 +263,7 @@ func (h *Handler) HandleGoogleCallback(w http.ResponseWriter, r *http.Request) {
 
 	user, err := h.store.UpsertGoogleUser(r.Context(), store.UpsertGoogleUserParams{
 		GoogleSub:   strings.TrimSpace(info.Sub),
-		Email:       strings.TrimSpace(info.Email),
+		Email:       strings.ToLower(strings.TrimSpace(info.Email)),
 		DisplayName: strings.TrimSpace(info.Name),
 		AvatarURL:   strings.TrimSpace(info.Picture),
 	})
