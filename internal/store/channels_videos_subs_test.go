@@ -285,3 +285,140 @@ func TestSubscribeWithCapConcurrentAndUnlimited(t *testing.T) {
 		t.Fatalf("len(subs) = %d, want %d", len(subs), totalChannels-1)
 	}
 }
+
+func TestChannelCapAndPriorityHelpers(t *testing.T) {
+	free := User{Plan: "free"}
+	pro := User{Plan: "pro"}
+
+	if got := ChannelCapForUser(free, false); got != 20 {
+		t.Fatalf("free cap = %d, want 20", got)
+	}
+	if got := ChannelCapForUser(pro, false); got != 500 {
+		t.Fatalf("pro cap = %d, want 500", got)
+	}
+	if got := ChannelCapForUser(free, true); got != 0 {
+		t.Fatalf("self-hosted cap = %d, want 0", got)
+	}
+	if got := PriorityForUser(pro); got != 1 {
+		t.Fatalf("pro priority = %d, want 1", got)
+	}
+	if got := PriorityForUser(free); got != 2 {
+		t.Fatalf("free priority = %d, want 2", got)
+	}
+}
+
+func TestSwapBulkImportEraStatsAndIndexingStatus(t *testing.T) {
+	s := openTestStore(t)
+	ctx := context.Background()
+
+	freeUser, err := s.UpsertGoogleUser(ctx, UpsertGoogleUserParams{Email: "free@example.com"})
+	if err != nil {
+		t.Fatalf("upsert free user: %v", err)
+	}
+	proUser, err := s.UpsertGoogleUser(ctx, UpsertGoogleUserParams{Email: "pro@example.com"})
+	if err != nil {
+		t.Fatalf("upsert pro user: %v", err)
+	}
+	proUser, err = s.UpdateUserPlan(ctx, proUser.ID, "pro")
+	if err != nil {
+		t.Fatalf("update pro plan: %v", err)
+	}
+
+	// Pre-seed 16 ready channels, 4 indexing channels, and 1 uncached/error channel.
+	var inputs []ChannelImportInput
+	for i := 0; i < 16; i++ {
+		id := fmt.Sprintf("UC_READY_%015d", i)
+		if _, err := s.UpsertChannel(ctx, Channel{ID: id, Title: "Ready " + id, IndexStatus: "ready"}); err != nil {
+			t.Fatalf("upsert ready channel: %v", err)
+		}
+		if err := s.UpsertVideos(ctx, []Video{{
+			ID:          fmt.Sprintf("vid_r_%02d", i),
+			ChannelID:   id,
+			Title:       "Era video",
+			PublishedAt: time.Date(2013, 6, 1, 12, 0, 0, 0, time.UTC),
+		}}); err != nil {
+			t.Fatalf("upsert ready video: %v", err)
+		}
+		inputs = append(inputs, ChannelImportInput{ChannelID: id, Title: "CSV Ready"})
+	}
+	for i := 0; i < 4; i++ {
+		id := fmt.Sprintf("UC_INDEXING_%012d", i)
+		if _, err := s.UpsertChannel(ctx, Channel{ID: id, Title: "Indexing " + id, IndexStatus: "indexing"}); err != nil {
+			t.Fatalf("upsert indexing channel: %v", err)
+		}
+		inputs = append(inputs, ChannelImportInput{ChannelID: id, Title: "CSV Indexing"})
+	}
+
+	// PreviewChannelEraStats returns cached stats and 2009-2016 counts.
+	stats, err := s.PreviewChannelEraStats(ctx, []string{inputs[0].ChannelID, inputs[16].ChannelID, "UC_MISSING_000000000000"})
+	if err != nil {
+		t.Fatalf("PreviewChannelEraStats failed: %v", err)
+	}
+	if !stats[inputs[0].ChannelID].Cached || stats[inputs[0].ChannelID].YearCounts[2013] != 1 {
+		t.Fatalf("ready channel stat = %+v", stats[inputs[0].ChannelID])
+	}
+	if stats[inputs[16].ChannelID].Cached {
+		t.Fatalf("indexing channel with 0 videos should not be marked cached: %+v", stats[inputs[16].ChannelID])
+	}
+	if _, ok := stats["UC_MISSING_000000000000"]; ok {
+		t.Fatalf("missing channel should not be in stats map")
+	}
+
+	// Free user bulk-imports 20 channels -> succeeds, enqueues jobs only for the 4 indexing channels at priority 2.
+	res, err := s.BulkImportSubscriptions(ctx, freeUser.ID, inputs, ChannelCapForUser(freeUser, false), PriorityForUser(freeUser), 2013)
+	if err != nil {
+		t.Fatalf("BulkImportSubscriptions free failed: %v", err)
+	}
+	if res.ImportedCount != 20 || res.JobsEnqueued != 4 || res.TotalSubscriptions != 20 {
+		t.Fatalf("unexpected import result: %+v", res)
+	}
+
+	// GetUserIndexingStatus formats "16 of 20 ready, 4 indexing".
+	status, err := s.GetUserIndexingStatus(ctx, freeUser.ID)
+	if err != nil {
+		t.Fatalf("GetUserIndexingStatus failed: %v", err)
+	}
+	if status.Total != 20 || status.Ready != 16 || status.Indexing != 4 || status.Summary != "16 of 20 ready, 4 indexing" {
+		t.Fatalf("unexpected status: %+v", status)
+	}
+
+	// Attempting to bulk-import a 21st channel on Free fails with ChannelCapReachedError.
+	_, err = s.BulkImportSubscriptions(ctx, freeUser.ID, []ChannelImportInput{{ChannelID: "UC_EXTRA_00000000000001", Title: "Extra"}}, 20, 2, 2013)
+	var capErr *ChannelCapReachedError
+	if !errors.As(err, &capErr) || capErr.Current != 20 || capErr.Cap != 20 {
+		t.Fatalf("expected ChannelCapReachedError(20/20), got %v", err)
+	}
+
+	// Swap with bogus removeChannelID at cap MUST NOT bypass cap.
+	err = s.SwapSubscriptionWithCap(ctx, freeUser.ID, "UC_STUB_NEW_000000000001", "Stub New", "UC_BOGUS_NOT_SUBSCRIBED", 20)
+	if !errors.As(err, &capErr) || capErr.Current != 20 || capErr.Cap != 20 {
+		t.Fatalf("bogus swap at cap = %v, want ChannelCapReachedError(20/20)", err)
+	}
+
+	// Atomic swap removing one subscribed channel and adding a brand-new stub channel succeeds.
+	if err := s.SwapSubscriptionWithCap(ctx, freeUser.ID, "UC_STUB_NEW_000000000001", "Stub New", inputs[16].ChannelID, 20); err != nil {
+		t.Fatalf("valid SwapSubscriptionWithCap failed: %v", err)
+	}
+	stubCh, err := s.GetChannel(ctx, "UC_STUB_NEW_000000000001")
+	if err != nil || stubCh.IndexStatus != "pending" || stubCh.Title != "Stub New" {
+		t.Fatalf("stub channel = %+v, err=%v", stubCh, err)
+	}
+
+	// Pro user importing the same indexing channel escalates existing job priority from 2 -> 1.
+	proInputs := append([]ChannelImportInput{}, inputs...)
+	proInputs = append(proInputs, ChannelImportInput{ChannelID: "UC_BRAND_NEW_PRO_0000001", Title: "Pro New"})
+	proRes, err := s.BulkImportSubscriptions(ctx, proUser.ID, proInputs, ChannelCapForUser(proUser, false), PriorityForUser(proUser), 2011)
+	if err != nil {
+		t.Fatalf("BulkImportSubscriptions pro failed: %v", err)
+	}
+	if proRes.ImportedCount != 21 || proRes.JobsEnqueued != 5 {
+		t.Fatalf("pro import result = %+v", proRes)
+	}
+	var jobPriority int16
+	if err := s.Pool().QueryRow(ctx, `SELECT priority FROM index_jobs WHERE channel_id = $1 AND job_type = 'backfill'`, inputs[17].ChannelID).Scan(&jobPriority); err != nil {
+		t.Fatalf("query escalated job priority: %v", err)
+	}
+	if jobPriority != 1 {
+		t.Fatalf("escalated job priority = %d, want 1", jobPriority)
+	}
+}
