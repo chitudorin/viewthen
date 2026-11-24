@@ -15,6 +15,7 @@ import (
 	"github.com/chitudorin/viewthen/internal/auth"
 	"github.com/chitudorin/viewthen/internal/config"
 	"github.com/chitudorin/viewthen/internal/db"
+	"github.com/chitudorin/viewthen/internal/discovery"
 	"github.com/chitudorin/viewthen/internal/indexer"
 	"github.com/chitudorin/viewthen/internal/store"
 	"github.com/chitudorin/viewthen/internal/subscriptions"
@@ -204,9 +205,15 @@ func newServeServer(cfg config.Config, pool *pgxpool.Pool) *web.Server {
 		Store:      st,
 		SelfHosted: cfg.SelfHosted,
 	})
+	discSvc, _ := discovery.NewService(discovery.Config{
+		Pool: pool,
+	})
 	return web.NewServer(web.ServerConfig{
 		Addr:          cfg.ListenAddr(),
+		AppBaseURL:    cfg.AppBaseURL,
 		Store:         st,
+		FeedStore:     st,
+		Discovery:     discSvc,
 		Subscriptions: subSvc,
 		SessionSecret: cfg.SessionSecret,
 		CookieSecure:  cfg.CookieSecure,

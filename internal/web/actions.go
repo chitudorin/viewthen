@@ -1,0 +1,258 @@
+package web
+
+import (
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/chitudorin/viewthen/internal/auth"
+	"github.com/chitudorin/viewthen/internal/store"
+	"github.com/chitudorin/viewthen/internal/timeproj"
+)
+
+const maxActionBodyBytes = 64 << 10 // 64 KiB
+
+func (s *Server) handleWatchState(w http.ResponseWriter, r *http.Request) {
+	user, ok := auth.UserFromContext(r.Context())
+	if !ok {
+		writeJSONError(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	if s.feedStore == nil {
+		writeJSONError(w, http.StatusServiceUnavailable, "store unavailable")
+		return
+	}
+
+	r.Body = http.MaxBytesReader(w, r.Body, maxActionBodyBytes)
+	var req struct {
+		VideoID string `json:"video_id"`
+		Watched bool   `json:"watched"`
+		Hidden  bool   `json:"hidden"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		if isActionMaxBytesError(err) {
+			writeJSONError(w, http.StatusRequestEntityTooLarge, "request body too large")
+			return
+		}
+		writeJSONError(w, http.StatusBadRequest, "invalid JSON body")
+		return
+	}
+
+	req.VideoID = strings.TrimSpace(req.VideoID)
+	if req.VideoID == "" {
+		writeJSONError(w, http.StatusBadRequest, "video_id is required")
+		return
+	}
+
+	if err := s.feedStore.SetWatchState(r.Context(), user.ID, req.VideoID, req.Watched, req.Hidden); err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "failed to update watch state")
+		return
+	}
+
+	writeJSONPayload(w, http.StatusOK, map[string]any{
+		"ok":       true,
+		"video_id": req.VideoID,
+		"watched":  req.Watched,
+		"hidden":   req.Hidden,
+	})
+}
+
+func (s *Server) handleWatchLater(w http.ResponseWriter, r *http.Request) {
+	user, ok := auth.UserFromContext(r.Context())
+	if !ok {
+		writeJSONError(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	if s.feedStore == nil {
+		writeJSONError(w, http.StatusServiceUnavailable, "store unavailable")
+		return
+	}
+
+	r.Body = http.MaxBytesReader(w, r.Body, maxActionBodyBytes)
+	var req struct {
+		VideoID string `json:"video_id"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		if isActionMaxBytesError(err) {
+			writeJSONError(w, http.StatusRequestEntityTooLarge, "request body too large")
+			return
+		}
+		writeJSONError(w, http.StatusBadRequest, "invalid JSON body")
+		return
+	}
+
+	req.VideoID = strings.TrimSpace(req.VideoID)
+	if req.VideoID == "" {
+		writeJSONError(w, http.StatusBadRequest, "video_id is required")
+		return
+	}
+
+	inWatchLater, err := s.feedStore.ToggleWatchLater(r.Context(), user.ID, req.VideoID)
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "failed to update watch later")
+		return
+	}
+	count, err := s.feedStore.CountUserWatchLater(r.Context(), user.ID)
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "failed to count watch later")
+		return
+	}
+
+	writeJSONPayload(w, http.StatusOK, map[string]any{
+		"in_watch_later": inWatchLater,
+		"count":          count,
+	})
+}
+
+func (s *Server) handleUpdateYear(w http.ResponseWriter, r *http.Request) {
+	user, ok := auth.UserFromContext(r.Context())
+	if !ok {
+		writeJSONError(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	if s.feedStore == nil {
+		writeJSONError(w, http.StatusServiceUnavailable, "store unavailable")
+		return
+	}
+
+	r.Body = http.MaxBytesReader(w, r.Body, maxActionBodyBytes)
+	var req struct {
+		Year int `json:"year"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		if isActionMaxBytesError(err) {
+			writeJSONError(w, http.StatusRequestEntityTooLarge, "request body too large")
+			return
+		}
+		writeJSONError(w, http.StatusBadRequest, "invalid JSON body")
+		return
+	}
+	if !timeproj.ValidYear(req.Year) {
+		writeJSONError(w, http.StatusBadRequest, "year must be between 2009 and 2016")
+		return
+	}
+
+	updated, err := s.feedStore.UpdateUserYear(r.Context(), user.ID, int16(req.Year))
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "failed to update selected year")
+		return
+	}
+
+	writeJSONPayload(w, http.StatusOK, map[string]any{
+		"selected_year": updated.SelectedYear,
+	})
+}
+
+func (s *Server) handleSettingsSave(w http.ResponseWriter, r *http.Request) {
+	user, ok := auth.UserFromContext(r.Context())
+	if !ok {
+		http.Redirect(w, r, "/", http.StatusSeeOther)
+		return
+	}
+	if s.feedStore == nil {
+		http.Error(w, "store unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	if err := r.ParseForm(); err != nil {
+		http.Redirect(w, r, "/settings?error="+url.QueryEscape("Invalid form submission."), http.StatusSeeOther)
+		return
+	}
+
+	year, err := strconv.Atoi(strings.TrimSpace(r.PostFormValue("selected_year")))
+	if err != nil || !timeproj.ValidYear(year) {
+		http.Redirect(w, r, "/settings?error="+url.QueryEscape("Year must be between 2009 and 2016."), http.StatusSeeOther)
+		return
+	}
+
+	tz := strings.TrimSpace(r.PostFormValue("timezone"))
+	if tz == "" {
+		http.Redirect(w, r, "/settings?error="+url.QueryEscape("Timezone is required."), http.StatusSeeOther)
+		return
+	}
+	if _, err := time.LoadLocation(tz); err != nil {
+		http.Redirect(w, r, "/settings?error="+url.QueryEscape("Invalid timezone."), http.StatusSeeOther)
+		return
+	}
+
+	canUseDigest := s.selfHosted || strings.EqualFold(strings.TrimSpace(user.Plan), "pro")
+	digestEnabled := false
+	digestHour := user.DigestHour
+	if canUseDigest {
+		rawEnabled := strings.ToLower(strings.TrimSpace(r.PostFormValue("digest_enabled")))
+		digestEnabled = rawEnabled == "1" || rawEnabled == "true" || rawEnabled == "on"
+		if rawHour := strings.TrimSpace(r.PostFormValue("digest_hour")); rawHour != "" {
+			h, err := strconv.Atoi(rawHour)
+			if err != nil || h < 0 || h > 23 {
+				http.Redirect(w, r, "/settings?error="+url.QueryEscape("Digest hour must be between 0 and 23."), http.StatusSeeOther)
+				return
+			}
+			digestHour = int16(h)
+		}
+	}
+
+	if _, err := s.feedStore.UpdateUserPreferences(r.Context(), store.UpdateUserPreferencesParams{
+		UserID:        user.ID,
+		SelectedYear:  int16(year),
+		Timezone:      tz,
+		DigestEnabled: digestEnabled,
+		DigestHour:    digestHour,
+	}); err != nil {
+		http.Error(w, "failed to save settings", http.StatusInternalServerError)
+		return
+	}
+
+	http.Redirect(w, r, "/settings?saved=1", http.StatusSeeOther)
+}
+
+func (s *Server) handleSettingsPlan(w http.ResponseWriter, r *http.Request) {
+	user, ok := auth.UserFromContext(r.Context())
+	if !ok {
+		http.Redirect(w, r, "/", http.StatusSeeOther)
+		return
+	}
+	if s.feedStore == nil {
+		http.Error(w, "store unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	if err := r.ParseForm(); err != nil {
+		http.Redirect(w, r, "/settings?error="+url.QueryEscape("Invalid form submission."), http.StatusSeeOther)
+		return
+	}
+
+	plan := strings.ToLower(strings.TrimSpace(r.PostFormValue("plan")))
+	if plan != "free" && plan != "pro" {
+		http.Redirect(w, r, "/settings?error="+url.QueryEscape("Plan must be free or pro."), http.StatusSeeOther)
+		return
+	}
+
+	if _, err := s.feedStore.UpdateUserPlan(r.Context(), user.ID, plan); err != nil {
+		http.Error(w, "failed to update plan", http.StatusInternalServerError)
+		return
+	}
+
+	http.Redirect(w, r, "/settings?saved=1", http.StatusSeeOther)
+}
+
+func isActionMaxBytesError(err error) bool {
+	var mbe *http.MaxBytesError
+	return errors.As(err, &mbe)
+}
+
+func writeJSONPayload(w http.ResponseWriter, status int, payload any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(payload)
+}
+
+func writeJSONError(w http.ResponseWriter, status int, msg string) {
+	writeJSONPayload(w, status, struct {
+		Error string `json:"error"`
+	}{
+		Error: msg,
+	})
+}

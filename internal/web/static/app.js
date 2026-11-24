@@ -637,6 +637,30 @@
     }, 5000);
   }
 
+  function initUnsubscribeButtons() {
+    document.addEventListener('click', function (e) {
+      var btn = e.target.closest('.js-unsub-btn');
+      if (!btn) return;
+      e.preventDefault();
+      var cid = btn.getAttribute('data-channel-id');
+      if (!cid) return;
+      btn.disabled = true;
+      postJSON('/subscriptions/unsubscribe', { channel_id: cid }).then(function (res) {
+        if (!res.ok) {
+          btn.disabled = false;
+          showToast((res.data && res.data.error) || 'Could not unsubscribe');
+          return;
+        }
+        var row = btn.closest('.vt-sub-row');
+        if (row) row.remove();
+        showToast('Unsubscribed');
+      }).catch(function () {
+        btn.disabled = false;
+        showToast('Could not unsubscribe');
+      });
+    });
+  }
+
   document.addEventListener('DOMContentLoaded', function () {
     initSPFNavigation();
     initGuideToggle();
@@ -647,6 +671,7 @@
     initWatchActions();
     initCopyRSS();
     initSubscribeAndSwap();
+    initUnsubscribeButtons();
     initCSVModal();
     initDigestPreviewModal();
     initStatusPolling();
