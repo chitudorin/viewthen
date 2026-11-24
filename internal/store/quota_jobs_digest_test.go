@@ -307,4 +307,139 @@ func TestDigestLogsRepository(t *testing.T) {
 	if err != nil || count != 2 {
 		t.Fatalf("CountUserSamplesOnDate = (%d, %v), want (2, nil)", count, err)
 	}
+
+	hasDaily, err := s.HasDailyDigestLog(ctx, u.ID, day)
+	if err != nil || !hasDaily {
+		t.Fatalf("HasDailyDigestLog(logged day) = (%v, %v), want (true, nil)", hasDaily, err)
+	}
+	hasNextDay, err := s.HasDailyDigestLog(ctx, u.ID, day.AddDate(0, 0, 1))
+	if err != nil || hasNextDay {
+		t.Fatalf("HasDailyDigestLog(next day) = (%v, %v), want (false, nil)", hasNextDay, err)
+	}
+}
+
+func TestDigestEligibilityPauseAndDisable(t *testing.T) {
+	s := openTestStore(t)
+	ctx := context.Background()
+
+	proActive, err := s.UpsertGoogleUser(ctx, UpsertGoogleUserParams{Email: "pro-active@example.com"})
+	if err != nil {
+		t.Fatalf("create proActive: %v", err)
+	}
+	if _, err := s.UpdateUserPlan(ctx, proActive.ID, "pro"); err != nil {
+		t.Fatalf("UpdateUserPlan proActive: %v", err)
+	}
+	if _, err := s.UpdateUserPreferences(ctx, UpdateUserPreferencesParams{
+		UserID:        proActive.ID,
+		SelectedYear:  2013,
+		Timezone:      "UTC",
+		DigestEnabled: true,
+		DigestHour:    8,
+	}); err != nil {
+		t.Fatalf("UpdateUserPreferences proActive: %v", err)
+	}
+
+	freeActive, err := s.UpsertGoogleUser(ctx, UpsertGoogleUserParams{Email: "free-active@example.com"})
+	if err != nil {
+		t.Fatalf("create freeActive: %v", err)
+	}
+	if _, err := s.UpdateUserPreferences(ctx, UpdateUserPreferencesParams{
+		UserID:        freeActive.ID,
+		SelectedYear:  2013,
+		Timezone:      "UTC",
+		DigestEnabled: true,
+		DigestHour:    8,
+	}); err != nil {
+		t.Fatalf("UpdateUserPreferences freeActive: %v", err)
+	}
+
+	proPaused, err := s.UpsertGoogleUser(ctx, UpsertGoogleUserParams{Email: "pro-paused@example.com"})
+	if err != nil {
+		t.Fatalf("create proPaused: %v", err)
+	}
+	if _, err := s.UpdateUserPlan(ctx, proPaused.ID, "pro"); err != nil {
+		t.Fatalf("UpdateUserPlan proPaused: %v", err)
+	}
+	if _, err := s.UpdateUserPreferences(ctx, UpdateUserPreferencesParams{
+		UserID:        proPaused.ID,
+		SelectedYear:  2013,
+		Timezone:      "UTC",
+		DigestEnabled: true,
+		DigestHour:    8,
+	}); err != nil {
+		t.Fatalf("UpdateUserPreferences proPaused: %v", err)
+	}
+
+	proInactive, err := s.UpsertGoogleUser(ctx, UpsertGoogleUserParams{Email: "pro-inactive@example.com"})
+	if err != nil {
+		t.Fatalf("create proInactive: %v", err)
+	}
+	if _, err := s.UpdateUserPlan(ctx, proInactive.ID, "pro"); err != nil {
+		t.Fatalf("UpdateUserPlan proInactive: %v", err)
+	}
+	if _, err := s.UpdateUserPreferences(ctx, UpdateUserPreferencesParams{
+		UserID:        proInactive.ID,
+		SelectedYear:  2013,
+		Timezone:      "UTC",
+		DigestEnabled: true,
+		DigestHour:    8,
+	}); err != nil {
+		t.Fatalf("UpdateUserPreferences proInactive: %v", err)
+	}
+
+	now := time.Date(2026, 11, 24, 12, 0, 0, 0, time.UTC)
+	if _, err := s.Pool().Exec(ctx, `UPDATE users SET last_active_at = $1 WHERE id IN ($2, $3)`, now, proActive.ID, freeActive.ID); err != nil {
+		t.Fatalf("set active timestamps: %v", err)
+	}
+	if _, err := s.Pool().Exec(ctx, `UPDATE users SET digest_paused_at = $1, last_active_at = $1 WHERE id = $2`, now, proPaused.ID); err != nil {
+		t.Fatalf("set proPaused: %v", err)
+	}
+	if _, err := s.Pool().Exec(ctx, `UPDATE users SET last_active_at = $1 WHERE id = $2`, now.AddDate(0, 0, -61), proInactive.ID); err != nil {
+		t.Fatalf("backdate proInactive: %v", err)
+	}
+
+	if _, err := s.PauseInactiveDigestUsers(ctx, now, 0); err == nil {
+		t.Fatalf("expected error for inactiveDays=0")
+	}
+
+	pausedCount, err := s.PauseInactiveDigestUsers(ctx, now, 60)
+	if err != nil || pausedCount != 1 {
+		t.Fatalf("PauseInactiveDigestUsers = (%d, %v), want (1, nil)", pausedCount, err)
+	}
+	inactiveAfter, err := s.GetUserByID(ctx, proInactive.ID)
+	if err != nil {
+		t.Fatalf("GetUserByID proInactive: %v", err)
+	}
+	if inactiveAfter.DigestEnabled || inactiveAfter.DigestPausedAt == nil {
+		t.Fatalf("expected proInactive to be paused and disabled, got %+v", inactiveAfter)
+	}
+
+	// Hosted mode: only active unpaused Pro user is eligible.
+	hostedUsers, err := s.ListDigestEligibleUsers(ctx, false)
+	if err != nil {
+		t.Fatalf("ListDigestEligibleUsers(false): %v", err)
+	}
+	if len(hostedUsers) != 1 || hostedUsers[0].ID != proActive.ID {
+		t.Fatalf("ListDigestEligibleUsers(false) = %+v, want only user %d", hostedUsers, proActive.ID)
+	}
+
+	// Self-hosted mode: Free active user is also eligible; paused/inactive are excluded.
+	selfHostedUsers, err := s.ListDigestEligibleUsers(ctx, true)
+	if err != nil {
+		t.Fatalf("ListDigestEligibleUsers(true): %v", err)
+	}
+	if len(selfHostedUsers) != 2 || selfHostedUsers[0].ID != proActive.ID || selfHostedUsers[1].ID != freeActive.ID {
+		t.Fatalf("ListDigestEligibleUsers(true) = %+v, want [%d, %d]", selfHostedUsers, proActive.ID, freeActive.ID)
+	}
+
+	if err := s.DisableUserDigest(ctx, proActive.ID); err != nil {
+		t.Fatalf("DisableUserDigest: %v", err)
+	}
+	afterDisable, err := s.GetUserByID(ctx, proActive.ID)
+	if err != nil || afterDisable.DigestEnabled {
+		t.Fatalf("expected proActive digest disabled, got (%+v, %v)", afterDisable, err)
+	}
+	if err := s.DisableUserDigest(ctx, 999999); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("DisableUserDigest missing user = %v, want ErrNotFound", err)
+	}
 }

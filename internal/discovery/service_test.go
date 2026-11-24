@@ -299,3 +299,63 @@ func TestRecommend_SameYearBoundaryForFallback(t *testing.T) {
 		t.Fatalf("got %+v, want only same-year fallback %s", recs, chSameYear)
 	}
 }
+
+func TestPreview_ReadOnlyDoesNotRecordImpressions(t *testing.T) {
+	st := openTestStore(t)
+	ctx := context.Background()
+
+	user, err := st.UpsertGoogleUser(ctx, store.UpsertGoogleUserParams{
+		Email: "preview-disc@example.com",
+	})
+	if err != nil {
+		t.Fatalf("UpsertGoogleUser: %v", err)
+	}
+
+	cand1 := "UC0000000000000000000031"
+	cand2 := "UC0000000000000000000032"
+	for _, id := range []string{cand1, cand2} {
+		if _, err := st.UpsertChannel(ctx, store.Channel{ID: id, Title: id, IndexStatus: "ready"}); err != nil {
+			t.Fatalf("UpsertChannel: %v", err)
+		}
+	}
+
+	targetDay := time.Date(2013, 11, 24, 15, 0, 0, 0, time.UTC)
+	if err := st.UpsertVideos(ctx, []store.Video{
+		{ID: "v_prev_1", ChannelID: cand1, Title: "Preview One", PublishedAt: targetDay, ViewCount: 200},
+		{ID: "v_prev_2", ChannelID: cand2, Title: "Preview Two", PublishedAt: targetDay, ViewCount: 100},
+	}); err != nil {
+		t.Fatalf("UpsertVideos: %v", err)
+	}
+
+	now := time.Date(2026, 11, 24, 12, 0, 0, 0, time.UTC)
+	svc, err := NewService(Config{Pool: st.Pool(), Now: func() time.Time { return now }})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+
+	proj := timeproj.ProjectDate(now, time.UTC, 2013)
+	recs, err := svc.Preview(ctx, user.ID, proj)
+	if err != nil {
+		t.Fatalf("Preview: %v", err)
+	}
+	if len(recs) != 2 || recs[0].ChannelID != cand1 || recs[1].ChannelID != cand2 {
+		t.Fatalf("Preview got %+v, want [%s, %s]", recs, cand1, cand2)
+	}
+
+	var impCount int
+	if err := st.Pool().QueryRow(ctx, `SELECT COUNT(*) FROM discovery_impressions WHERE user_id = $1`, user.ID).Scan(&impCount); err != nil {
+		t.Fatalf("count impressions: %v", err)
+	}
+	if impCount != 0 {
+		t.Fatalf("discovery_impressions count = %d after Preview, want 0", impCount)
+	}
+
+	// Repeated Preview returns the exact same candidates since no cooldown impressions were recorded.
+	recs2, err := svc.Preview(ctx, user.ID, proj)
+	if err != nil {
+		t.Fatalf("Preview 2: %v", err)
+	}
+	if len(recs2) != 2 || recs2[0].ChannelID != cand1 || recs2[1].ChannelID != cand2 {
+		t.Fatalf("Preview 2 got %+v, want same [%s, %s]", recs2, cand1, cand2)
+	}
+}

@@ -253,3 +253,72 @@ func (s *Store) TouchUserActivity(ctx context.Context, userID int64) error {
 	}
 	return nil
 }
+
+// PauseInactiveDigestUsers disables daily digests and marks digest_paused_at for users
+// whose last_active_at is older than inactiveDays before now.
+func (s *Store) PauseInactiveDigestUsers(ctx context.Context, now time.Time, inactiveDays int) (int64, error) {
+	if inactiveDays <= 0 {
+		return 0, fmt.Errorf("pause inactive digest users: inactiveDays must be positive, got %d", inactiveDays)
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	nowUTC := now.UTC()
+	cutoff := nowUTC.AddDate(0, 0, -inactiveDays)
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE users
+		SET digest_enabled = FALSE,
+			digest_paused_at = $1,
+			updated_at = NOW()
+		WHERE digest_enabled = TRUE
+		  AND last_active_at < $2
+	`, nowUTC, cutoff)
+	if err != nil {
+		return 0, err
+	}
+	return tag.RowsAffected(), nil
+}
+
+// ListDigestEligibleUsers returns users with active, unpaused daily digests who are
+// eligible under the hosted ('pro') or self-hosted (all users) policy.
+func (s *Store) ListDigestEligibleUsers(ctx context.Context, selfHosted bool) ([]User, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT `+userSelectCols+`
+		FROM users
+		WHERE digest_enabled = TRUE
+		  AND digest_paused_at IS NULL
+		  AND (plan = 'pro' OR $1 = TRUE)
+		ORDER BY id ASC
+	`, selfHosted)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []User
+	for rows.Next() {
+		u, err := scanUser(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, u)
+	}
+	return out, rows.Err()
+}
+
+// DisableUserDigest turns off daily email digests for userID.
+func (s *Store) DisableUserDigest(ctx context.Context, userID int64) error {
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE users
+		SET digest_enabled = FALSE,
+			updated_at = NOW()
+		WHERE id = $1
+	`, userID)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
