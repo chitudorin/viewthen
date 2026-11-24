@@ -118,6 +118,10 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /auth/google", h.HandleGoogleLogin)
 	mux.HandleFunc("GET /auth/google/callback", h.HandleGoogleCallback)
 	mux.HandleFunc("POST /auth/logout", h.HandleLogout)
+	if h.selfHosted {
+		mux.HandleFunc("GET /auth/dev-login", h.HandleDevLoginPage)
+		mux.HandleFunc("POST /auth/dev-login", h.HandleDevLoginSubmit)
+	}
 }
 
 type oauthCookiePayload struct {
