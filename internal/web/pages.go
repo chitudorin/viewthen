@@ -29,6 +29,7 @@ type FeedStore interface {
 	UpdateUserYear(ctx context.Context, userID int64, year int16) (store.User, error)
 	UpdateUserPreferences(ctx context.Context, p store.UpdateUserPreferencesParams) (store.User, error)
 	UpdateUserPlan(ctx context.Context, userID int64, plan string) (store.User, error)
+	RotateRSSToken(ctx context.Context, userID int64) (string, error)
 }
 
 var allSupportedYears = []int{2009, 2010, 2011, 2012, 2013, 2014, 2015, 2016}

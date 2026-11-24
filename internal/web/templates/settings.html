@@ -97,6 +97,11 @@
       <input type="text" class="rss-input" id="settings-rss-input" readonly value="{{.RSSURL}}" aria-label="Private RSS URL" />
       <button type="button" class="yt-btn yt-btn-default yt-btn-sm" id="settings-copy-rss-btn" style="border-radius:0 2px 2px 0;">Copy</button>
     </div>
+    <form method="post" action="/settings/rss/rotate" style="margin-top:8px;">
+      <input type="hidden" name="csrf_token" value="{{.CSRFToken}}" />
+      <button type="submit" class="yt-btn yt-btn-default yt-btn-sm" id="settings-rotate-rss-btn">Rotate private URL</button>
+    </form>
+    <p class="side-sub-note" style="margin:6px 0 0;">Rotating generates a new private feed URL and immediately invalidates the old one.</p>
   </div>
 
   <div class="vt-page-section">

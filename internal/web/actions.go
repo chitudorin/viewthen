@@ -247,6 +247,50 @@ func (s *Server) handleSettingsPlan(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/settings?saved=1", http.StatusSeeOther)
 }
 
+func (s *Server) handleRotateRSSToken(w http.ResponseWriter, r *http.Request) {
+	wantsJSON := strings.Contains(strings.ToLower(r.Header.Get("Accept")), "application/json") ||
+		r.Header.Get("X-Requested-With") == "fetch"
+
+	user, ok := auth.UserFromContext(r.Context())
+	if !ok {
+		if wantsJSON {
+			writeJSONError(w, http.StatusUnauthorized, "unauthorized")
+			return
+		}
+		http.Redirect(w, r, "/", http.StatusSeeOther)
+		return
+	}
+	if s.feedStore == nil {
+		if wantsJSON {
+			writeJSONError(w, http.StatusServiceUnavailable, "store unavailable")
+			return
+		}
+		http.Error(w, "store unavailable", http.StatusServiceUnavailable)
+		return
+	}
+
+	newToken, err := s.feedStore.RotateRSSToken(r.Context(), user.ID)
+	if err != nil {
+		if wantsJSON {
+			writeJSONError(w, http.StatusInternalServerError, "failed to rotate RSS token")
+			return
+		}
+		http.Error(w, "failed to rotate RSS token", http.StatusInternalServerError)
+		return
+	}
+
+	rssURL := strings.TrimRight(s.appBaseURL, "/") + "/rss/" + url.PathEscape(newToken) + ".xml"
+	if wantsJSON {
+		writeJSONPayload(w, http.StatusOK, map[string]any{
+			"rss_url":   rssURL,
+			"rss_token": newToken,
+		})
+		return
+	}
+
+	http.Redirect(w, r, "/settings?saved=1", http.StatusSeeOther)
+}
+
 func isActionMaxBytesError(err error) bool {
 	var mbe *http.MaxBytesError
 	return errors.As(err, &mbe)
