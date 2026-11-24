@@ -302,6 +302,30 @@
     }
   }
 
+  function initRotateRSS() {
+    var btn = document.getElementById('settings-rotate-rss-btn');
+    if (!btn) return;
+    btn.addEventListener('click', function (e) {
+      e.preventDefault();
+      btn.disabled = true;
+      postJSON('/settings/rss/rotate', {}, {}).then(function (res) {
+        btn.disabled = false;
+        if (!res.ok || !res.data || !res.data.rss_url) {
+          showToast((res.data && res.data.error) || 'Could not rotate private RSS URL');
+          return;
+        }
+        ['settings-rss-input', 'dd-rss-input', 'side-rss-input'].forEach(function (id) {
+          var input = document.getElementById(id);
+          if (input) input.value = res.data.rss_url;
+        });
+        showToast('Private RSS URL rotated');
+      }).catch(function () {
+        btn.disabled = false;
+        showToast('Could not rotate private RSS URL');
+      });
+    });
+  }
+
   function initSubscribeAndSwap() {
     var swapBackdrop = document.getElementById('swap-modal-backdrop');
 
@@ -673,6 +697,7 @@
     initSubsYearSelect();
     initWatchActions();
     initCopyRSS();
+    initRotateRSS();
     initSubscribeAndSwap();
     initUnsubscribeButtons();
     initCSVModal();
