@@ -11,6 +11,9 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/chitudorin/viewthen/internal/auth"
+	"github.com/chitudorin/viewthen/internal/store"
 )
 
 type pipeAddr string
@@ -208,5 +211,75 @@ func TestServerGracefulShutdown(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("Serve() did not shut down within timeout")
+	}
+}
+
+type stubWebAuthStore struct {
+	users map[string]store.User
+}
+
+func (s *stubWebAuthStore) GetSessionUser(_ context.Context, sessionID string) (store.User, error) {
+	u, ok := s.users[sessionID]
+	if !ok {
+		return store.User{}, store.ErrNotFound
+	}
+	return u, nil
+}
+
+func (s *stubWebAuthStore) TouchUserActivity(context.Context, int64) error { return nil }
+func (s *stubWebAuthStore) UpsertGoogleUser(context.Context, store.UpsertGoogleUserParams) (store.User, error) {
+	return store.User{}, errors.New("not implemented")
+}
+func (s *stubWebAuthStore) CreateSession(context.Context, string, int64, time.Time) (store.Session, error) {
+	return store.Session{}, errors.New("not implemented")
+}
+func (s *stubWebAuthStore) DeleteSession(context.Context, string) error { return nil }
+
+func TestSubscriptionsStubRequiresAuthAndRendersUser(t *testing.T) {
+	rawToken := "web-test-session-token"
+	st := &stubWebAuthStore{
+		users: map[string]store.User{
+			auth.HashSessionToken(rawToken): {
+				ID:           1,
+				Email:        "viewer@example.com",
+				DisplayName:  "Retro Viewer",
+				LastActiveAt: time.Now(),
+			},
+		},
+	}
+
+	srv := NewServer(ServerConfig{
+		Store:         st,
+		SessionSecret: "web-test-secret",
+		SelfHosted:    false,
+	})
+
+	// Unauthenticated request redirects to /.
+	unauthReq := httptest.NewRequest(http.MethodGet, "/subscriptions", nil)
+	unauthRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(unauthRec, unauthReq)
+	if unauthRec.Code != http.StatusSeeOther || unauthRec.Header().Get("Location") != "/" {
+		t.Fatalf("unauthenticated GET /subscriptions = (%d, %q), want (303, /)", unauthRec.Code, unauthRec.Header().Get("Location"))
+	}
+
+	// Self-hosted dev-login disabled -> 404.
+	devReq := httptest.NewRequest(http.MethodGet, "/auth/dev-login", nil)
+	devRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(devRec, devReq)
+	if devRec.Code != http.StatusNotFound {
+		t.Fatalf("GET /auth/dev-login with SelfHosted=false = %d, want 404", devRec.Code)
+	}
+
+	// Authenticated request renders HTML with display name and sign-out form.
+	authReq := httptest.NewRequest(http.MethodGet, "/subscriptions", nil)
+	authReq.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: rawToken})
+	authRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(authRec, authReq)
+	if authRec.Code != http.StatusOK {
+		t.Fatalf("authenticated GET /subscriptions = %d, want 200", authRec.Code)
+	}
+	body := authRec.Body.String()
+	if !strings.Contains(body, "Retro Viewer") || !strings.Contains(body, `action="/auth/logout"`) || !strings.Contains(body, `name="csrf_token"`) {
+		t.Fatalf("unexpected /subscriptions body:\n%s", body)
 	}
 }

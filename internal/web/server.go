@@ -5,9 +5,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"html/template"
 	"net"
 	"net/http"
 	"time"
+
+	"github.com/chitudorin/viewthen/internal/auth"
 )
 
 const (
@@ -19,6 +22,23 @@ const (
 	defaultShutdownTimeout   = 5 * time.Second
 )
 
+var subscriptionsStubTmpl = template.Must(template.New("subscriptions_stub").Parse(`<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>ViewThen Subscriptions</title>
+</head>
+<body>
+<h1>Subscriptions</h1>
+<p>Signed in as {{.DisplayName}}</p>
+<form method="post" action="/auth/logout">
+  <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+  <button type="submit">Sign out</button>
+</form>
+</body>
+</html>
+`))
+
 // ReadinessFunc checks whether the server's dependencies are ready to serve traffic.
 type ReadinessFunc func(ctx context.Context) error
 
@@ -27,17 +47,23 @@ type ServerConfig struct {
 	Addr            string
 	ReadinessCheck  ReadinessFunc
 	ShutdownTimeout time.Duration
+	Store           auth.AuthStore
+	SessionSecret   string
+	CookieSecure    bool
+	SelfHosted      bool
+	GoogleOAuth     auth.GoogleOAuthConfig
 }
 
 // Server wraps an http.Server with ViewThen routes and lifecycle management.
 type Server struct {
 	httpServer      *http.Server
-	mux             *http.ServeMux
+	handler         http.Handler
 	readinessCheck  ReadinessFunc
 	shutdownTimeout time.Duration
+	sessionSecret   string
 }
 
-// NewServer constructs a configured Server with secure timeouts and health routes.
+// NewServer constructs a configured Server with secure timeouts, health checks, and auth middleware.
 func NewServer(cfg ServerConfig) *Server {
 	addr := cfg.Addr
 	if addr == "" {
@@ -48,18 +74,40 @@ func NewServer(cfg ServerConfig) *Server {
 		shutdownTimeout = defaultShutdownTimeout
 	}
 
-	mux := http.NewServeMux()
 	s := &Server{
-		mux:             mux,
 		readinessCheck:  cfg.ReadinessCheck,
 		shutdownTimeout: shutdownTimeout,
+		sessionSecret:   cfg.SessionSecret,
 	}
 
-	mux.HandleFunc("GET /healthz", s.handleHealthz)
+	appMux := http.NewServeMux()
+	authHandler := auth.NewHandler(auth.HandlerConfig{
+		Store:         cfg.Store,
+		SessionSecret: cfg.SessionSecret,
+		CookieSecure:  cfg.CookieSecure,
+		SelfHosted:    cfg.SelfHosted,
+		Google:        cfg.GoogleOAuth,
+	})
+	authHandler.RegisterRoutes(appMux)
+	appMux.Handle("GET /subscriptions", auth.RequireAuth(http.HandlerFunc(s.handleSubscriptionsStub)))
 
+	protectedApp := auth.LoadSession(cfg.Store)(auth.CSRFMiddleware(cfg.SessionSecret, cfg.CookieSecure)(appMux))
+
+	rootMux := http.NewServeMux()
+	rootMux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			w.Header().Set("Allow", http.MethodGet)
+			http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		s.handleHealthz(w, r)
+	})
+	rootMux.Handle("/", protectedApp)
+
+	s.handler = rootMux
 	s.httpServer = &http.Server{
 		Addr:              addr,
-		Handler:           mux,
+		Handler:           rootMux,
 		ReadHeaderTimeout: defaultReadHeaderTimeout,
 		ReadTimeout:       defaultReadTimeout,
 		WriteTimeout:      defaultWriteTimeout,
@@ -72,7 +120,7 @@ func NewServer(cfg ServerConfig) *Server {
 
 // Handler returns the root HTTP handler.
 func (s *Server) Handler() http.Handler {
-	return s.mux
+	return s.handler
 }
 
 // HTTPServer returns the underlying http.Server.
@@ -130,6 +178,30 @@ func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSONStatus(w, http.StatusOK, "ok")
+}
+
+func (s *Server) handleSubscriptionsStub(w http.ResponseWriter, r *http.Request) {
+	user, ok := auth.UserFromContext(r.Context())
+	if !ok {
+		http.Redirect(w, r, "/", http.StatusSeeOther)
+		return
+	}
+
+	displayName := user.DisplayName
+	if displayName == "" {
+		displayName = user.Email
+	}
+
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	_ = subscriptionsStubTmpl.Execute(w, struct {
+		DisplayName string
+		CSRFToken   string
+	}{
+		DisplayName: displayName,
+		CSRFToken:   auth.CSRFToken(r, s.sessionSecret),
+	})
 }
 
 func writeJSONStatus(w http.ResponseWriter, code int, status string) {

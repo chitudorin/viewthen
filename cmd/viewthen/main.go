@@ -10,8 +10,10 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/chitudorin/viewthen/internal/auth"
 	"github.com/chitudorin/viewthen/internal/config"
 	"github.com/chitudorin/viewthen/internal/db"
+	"github.com/chitudorin/viewthen/internal/store"
 	"github.com/chitudorin/viewthen/internal/web"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -54,12 +56,18 @@ func openAndMigrate(ctx context.Context, databaseURL string) (*pgxpool.Pool, err
 }
 
 func newServeServer(cfg config.Config, pool *pgxpool.Pool) *web.Server {
+	st := store.New(pool)
 	return web.NewServer(web.ServerConfig{
-		Addr: cfg.ListenAddr(),
+		Addr:          cfg.ListenAddr(),
+		Store:         st,
+		SessionSecret: cfg.SessionSecret,
+		CookieSecure:  cfg.CookieSecure,
+		SelfHosted:    cfg.SelfHosted,
+		GoogleOAuth:   auth.GoogleConfigFromAppConfig(cfg),
 		ReadinessCheck: func(checkCtx context.Context) error {
 			pingCtx, cancel := context.WithTimeout(checkCtx, 2*time.Second)
 			defer cancel()
-			return pool.Ping(pingCtx)
+			return st.Ping(pingCtx)
 		},
 	})
 }
