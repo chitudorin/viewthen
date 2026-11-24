@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/chitudorin/viewthen/internal/config"
+	"github.com/chitudorin/viewthen/internal/indexer"
 )
 
 func validTestConfig() config.Config {
@@ -158,17 +159,140 @@ func TestRunStubbedSubcommands(t *testing.T) {
 		},
 	}
 
-	for _, cmd := range []string{"worker", "digest", "prewarm"} {
-		t.Run(cmd, func(t *testing.T) {
-			var stdout, stderr bytes.Buffer
-			code := run(context.Background(), []string{cmd}, &stdout, &stderr, r)
-			if code != 0 {
-				t.Fatalf("%s code = %d, want 0 (stderr=%q)", cmd, code, stderr.String())
-			}
-			if !strings.Contains(stdout.String(), "viewthen "+cmd+": not yet implemented") {
-				t.Errorf("%s stdout = %q, want stub message", cmd, stdout.String())
-			}
-		})
+	var stdout, stderr bytes.Buffer
+	code := run(context.Background(), []string{"digest"}, &stdout, &stderr, r)
+	if code != 0 {
+		t.Fatalf("digest code = %d, want 0 (stderr=%q)", code, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "viewthen digest: not yet implemented") {
+		t.Errorf("digest stdout = %q, want stub message", stdout.String())
+	}
+}
+
+func TestRunWorkerCommand(t *testing.T) {
+	t.Run("dispatches with --once", func(t *testing.T) {
+		var gotOnce bool
+		r := runner{
+			loadConfig: func() (config.Config, error) {
+				return validTestConfig(), nil
+			},
+			runWorker: func(_ context.Context, cfg config.Config, opts workerOptions, stdout io.Writer) error {
+				gotOnce = opts.Once
+				if cfg.YouTubeAPIKey == "" {
+					t.Error("expected YouTubeAPIKey")
+				}
+				_, _ = io.WriteString(stdout, "worker ok\n")
+				return nil
+			},
+		}
+		var stdout, stderr bytes.Buffer
+		code := run(context.Background(), []string{"worker", "--once"}, &stdout, &stderr, r)
+		if code != 0 || !gotOnce || !strings.Contains(stdout.String(), "worker ok") {
+			t.Fatalf("code=%d gotOnce=%v stdout=%q stderr=%q", code, gotOnce, stdout.String(), stderr.String())
+		}
+	})
+
+	t.Run("returns non-zero on worker error", func(t *testing.T) {
+		r := runner{
+			loadConfig: func() (config.Config, error) {
+				return validTestConfig(), nil
+			},
+			runWorker: func(context.Context, config.Config, workerOptions, io.Writer) error {
+				return errors.New("worker db boom")
+			},
+		}
+		var stdout, stderr bytes.Buffer
+		code := run(context.Background(), []string{"worker"}, &stdout, &stderr, r)
+		if code != 1 || !strings.Contains(stderr.String(), "worker db boom") {
+			t.Fatalf("code=%d stderr=%q", code, stderr.String())
+		}
+	})
+}
+
+func TestRunPrewarmCommand(t *testing.T) {
+	t.Run("dispatches --limit and --dry-run", func(t *testing.T) {
+		var gotOpts indexer.PrewarmOptions
+		r := runner{
+			loadConfig: func() (config.Config, error) {
+				return validTestConfig(), nil
+			},
+			runPrewarm: func(_ context.Context, _ config.Config, opts indexer.PrewarmOptions, stdout io.Writer) error {
+				gotOpts = opts
+				_, _ = io.WriteString(stdout, "prewarm ok\n")
+				return nil
+			},
+		}
+		var stdout, stderr bytes.Buffer
+		code := run(context.Background(), []string{"prewarm", "--limit", "5", "--dry-run"}, &stdout, &stderr, r)
+		if code != 0 || gotOpts.Limit != 5 || !gotOpts.DryRun {
+			t.Fatalf("code=%d opts=%+v stderr=%q", code, gotOpts, stderr.String())
+		}
+	})
+
+	t.Run("rejects negative --limit before loadConfig", func(t *testing.T) {
+		r := runner{
+			loadConfig: func() (config.Config, error) {
+				t.Fatal("loadConfig should not run on invalid flags")
+				return config.Config{}, nil
+			},
+		}
+		var stdout, stderr bytes.Buffer
+		code := run(context.Background(), []string{"prewarm", "--limit", "-1"}, &stdout, &stderr, r)
+		if code != 2 || !strings.Contains(stderr.String(), "invalid --limit") {
+			t.Fatalf("code=%d stderr=%q", code, stderr.String())
+		}
+	})
+
+	t.Run("dry-run executes end-to-end without DB or YouTube", func(t *testing.T) {
+		r := defaultRunner()
+		r.loadConfig = func() (config.Config, error) {
+			return validTestConfig(), nil
+		}
+		var stdout, stderr bytes.Buffer
+		code := run(context.Background(), []string{"prewarm", "--limit", "3", "--dry-run"}, &stdout, &stderr, r)
+		if code != 0 {
+			t.Fatalf("code=%d stderr=%q", code, stderr.String())
+		}
+		if !strings.Contains(stdout.String(), "3 curated seed channel(s)") {
+			t.Fatalf("stdout=%q, want 3 curated seed channel(s)", stdout.String())
+		}
+	})
+}
+
+func TestRunWorkerOnceWithDatabase(t *testing.T) {
+	dsn := strings.TrimSpace(os.Getenv("TEST_DATABASE_URL"))
+	if dsn == "" {
+		dsn = "postgres://viewthen:viewthen@127.0.0.1:5432/viewthen_test?sslmode=disable"
+	}
+	parsed, err := url.Parse(dsn)
+	if err != nil {
+		t.Fatalf("invalid TEST_DATABASE_URL: %v", err)
+	}
+	if strings.TrimPrefix(parsed.Path, "/") == "viewthen" {
+		t.Fatalf("refusing to run destructive test against main database %q", dsn)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	pool, err := openAndMigrate(ctx, dsn)
+	if err != nil {
+		t.Fatalf("openAndMigrate failed: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `TRUNCATE TABLE channel_similarities, index_jobs, quota_usage, videos, channels RESTART IDENTITY CASCADE`); err != nil {
+		pool.Close()
+		t.Fatalf("truncate tables: %v", err)
+	}
+	pool.Close()
+
+	cfg := validTestConfig()
+	cfg.DatabaseURL = dsn
+	var stdout bytes.Buffer
+	if err := runWorkerCmd(ctx, cfg, workerOptions{Once: true}, &stdout); err != nil {
+		t.Fatalf("runWorkerCmd --once failed: %v", err)
+	}
+	if !strings.Contains(stdout.String(), "processed 0 backfill job(s)") {
+		t.Fatalf("stdout = %q, want processed 0 backfill job(s)", stdout.String())
 	}
 }
 
