@@ -1,0 +1,249 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// User represents an authenticated or self-hosted ViewThen user account.
+type User struct {
+	ID             int64
+	GoogleSub      string
+	Email          string
+	DisplayName    string
+	AvatarURL      string
+	Plan           string
+	SelectedYear   int16
+	Timezone       string
+	DigestEnabled  bool
+	DigestHour     int16
+	RSSToken       string
+	LastActiveAt   time.Time
+	DigestPausedAt *time.Time
+	CreatedAt      time.Time
+	UpdatedAt      time.Time
+}
+
+// UpsertGoogleUserParams holds identity attributes for creating or updating a user.
+type UpsertGoogleUserParams struct {
+	GoogleSub   string
+	Email       string
+	DisplayName string
+	AvatarURL   string
+}
+
+// UpdateUserPreferencesParams holds user-editable feed and digest settings.
+type UpdateUserPreferencesParams struct {
+	UserID        int64
+	SelectedYear  int16
+	Timezone      string
+	DigestEnabled bool
+	DigestHour    int16
+}
+
+const userSelectCols = `
+	id,
+	COALESCE(google_sub, ''),
+	email,
+	display_name,
+	avatar_url,
+	plan,
+	selected_year,
+	timezone,
+	digest_enabled,
+	digest_hour,
+	rss_token,
+	last_active_at,
+	digest_paused_at,
+	created_at,
+	updated_at
+`
+
+func scanUser(row pgx.Row) (User, error) {
+	var u User
+	err := row.Scan(
+		&u.ID,
+		&u.GoogleSub,
+		&u.Email,
+		&u.DisplayName,
+		&u.AvatarURL,
+		&u.Plan,
+		&u.SelectedYear,
+		&u.Timezone,
+		&u.DigestEnabled,
+		&u.DigestHour,
+		&u.RSSToken,
+		&u.LastActiveAt,
+		&u.DigestPausedAt,
+		&u.CreatedAt,
+		&u.UpdatedAt,
+	)
+	if err != nil {
+		return User{}, mapNotFound(err)
+	}
+	return u, nil
+}
+
+// UpsertGoogleUser creates a user or updates their Google profile attributes while
+// preserving plan, preferences, and RSS token.
+func (s *Store) UpsertGoogleUser(ctx context.Context, p UpsertGoogleUserParams) (User, error) {
+	if p.Email == "" {
+		return User{}, errors.New("upsert google user: email is required")
+	}
+
+	rssToken, err := generateRandomHex(32)
+	if err != nil {
+		return User{}, err
+	}
+
+	if p.GoogleSub != "" {
+		row := s.pool.QueryRow(ctx, `
+			UPDATE users
+			SET email = $2,
+				display_name = $3,
+				avatar_url = $4,
+				last_active_at = NOW(),
+				digest_paused_at = NULL,
+				updated_at = NOW()
+			WHERE google_sub = $1
+			RETURNING `+userSelectCols,
+			p.GoogleSub, p.Email, p.DisplayName, p.AvatarURL,
+		)
+		u, err := scanUser(row)
+		if err == nil {
+			return u, nil
+		}
+		if !errors.Is(err, ErrNotFound) {
+			return User{}, fmt.Errorf("update user by google_sub: %w", err)
+		}
+
+		row = s.pool.QueryRow(ctx, `
+			INSERT INTO users (google_sub, email, display_name, avatar_url, rss_token)
+			VALUES ($1, $2, $3, $4, $5)
+			ON CONFLICT (email) DO UPDATE
+			SET google_sub = EXCLUDED.google_sub,
+				display_name = EXCLUDED.display_name,
+				avatar_url = EXCLUDED.avatar_url,
+				last_active_at = NOW(),
+				digest_paused_at = NULL,
+				updated_at = NOW()
+			WHERE users.google_sub IS NULL OR users.google_sub = EXCLUDED.google_sub
+			RETURNING `+userSelectCols,
+			p.GoogleSub, p.Email, p.DisplayName, p.AvatarURL, rssToken,
+		)
+		u, err = scanUser(row)
+		if err != nil {
+			return User{}, fmt.Errorf("insert/link google user: %w", err)
+		}
+		return u, nil
+	}
+
+	row := s.pool.QueryRow(ctx, `
+		INSERT INTO users (google_sub, email, display_name, avatar_url, rss_token)
+		VALUES (NULL, $1, $2, $3, $4)
+		ON CONFLICT (email) DO UPDATE
+		SET display_name = EXCLUDED.display_name,
+			avatar_url = EXCLUDED.avatar_url,
+			last_active_at = NOW(),
+			digest_paused_at = NULL,
+			updated_at = NOW()
+		RETURNING `+userSelectCols,
+		p.Email, p.DisplayName, p.AvatarURL, rssToken,
+	)
+	u, err := scanUser(row)
+	if err != nil {
+		return User{}, fmt.Errorf("upsert user by email: %w", err)
+	}
+	return u, nil
+}
+
+// GetUserByID fetches a user by primary key.
+func (s *Store) GetUserByID(ctx context.Context, id int64) (User, error) {
+	row := s.pool.QueryRow(ctx, `SELECT `+userSelectCols+` FROM users WHERE id = $1`, id)
+	return scanUser(row)
+}
+
+// GetUserByEmail fetches a user by email address.
+func (s *Store) GetUserByEmail(ctx context.Context, email string) (User, error) {
+	row := s.pool.QueryRow(ctx, `SELECT `+userSelectCols+` FROM users WHERE email = $1`, email)
+	return scanUser(row)
+}
+
+// GetUserByRSSToken fetches a user by their private RSS token.
+func (s *Store) GetUserByRSSToken(ctx context.Context, token string) (User, error) {
+	row := s.pool.QueryRow(ctx, `SELECT `+userSelectCols+` FROM users WHERE rss_token = $1`, token)
+	return scanUser(row)
+}
+
+// UpdateUserPreferences updates year, timezone, and digest preferences for a user.
+func (s *Store) UpdateUserPreferences(ctx context.Context, p UpdateUserPreferencesParams) (User, error) {
+	row := s.pool.QueryRow(ctx, `
+		UPDATE users
+		SET selected_year = $2,
+			timezone = $3,
+			digest_enabled = $4,
+			digest_hour = $5,
+			digest_paused_at = CASE WHEN $4 THEN NULL ELSE digest_paused_at END,
+			updated_at = NOW()
+		WHERE id = $1
+		RETURNING `+userSelectCols,
+		p.UserID, p.SelectedYear, p.Timezone, p.DigestEnabled, p.DigestHour,
+	)
+	return scanUser(row)
+}
+
+// UpdateUserPlan updates the subscription plan ('free' or 'pro') for a user.
+func (s *Store) UpdateUserPlan(ctx context.Context, userID int64, plan string) (User, error) {
+	row := s.pool.QueryRow(ctx, `
+		UPDATE users
+		SET plan = $2,
+			updated_at = NOW()
+		WHERE id = $1
+		RETURNING `+userSelectCols,
+		userID, plan,
+	)
+	return scanUser(row)
+}
+
+// RotateRSSToken generates and stores a new private RSS token for userID.
+func (s *Store) RotateRSSToken(ctx context.Context, userID int64) (string, error) {
+	token, err := generateRandomHex(32)
+	if err != nil {
+		return "", err
+	}
+
+	var updated string
+	err = s.pool.QueryRow(ctx, `
+		UPDATE users
+		SET rss_token = $2,
+			updated_at = NOW()
+		WHERE id = $1
+		RETURNING rss_token
+	`, userID, token).Scan(&updated)
+	if err != nil {
+		return "", mapNotFound(err)
+	}
+	return updated, nil
+}
+
+// TouchUserActivity refreshes last_active_at and clears any inactivity digest pause.
+func (s *Store) TouchUserActivity(ctx context.Context, userID int64) error {
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE users
+		SET last_active_at = NOW(),
+			digest_paused_at = NULL,
+			updated_at = NOW()
+		WHERE id = $1
+	`, userID)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
