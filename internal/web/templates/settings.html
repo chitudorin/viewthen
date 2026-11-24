@@ -106,7 +106,7 @@
       {{range .Subscriptions}}
       <li class="vt-sub-row">
         <div class="vt-sub-row-left">
-          {{if .ThumbnailURL}}<img class="guide-avatar" src="{{.ThumbnailURL}}" alt="" loading="lazy" />{{else}}<span class="guide-avatar"></span>{{end}}
+          {{if .ThumbnailURL}}<img class="guide-avatar" src="{{.ThumbnailURL}}" alt="" loading="lazy" />{{end}}
           <a href="{{.FilterHref}}">{{if .Title}}{{.Title}}{{else}}{{.ID}}{{end}}</a>
           <span class="yt-meta-line">{{.IndexStatus}}</span>
         </div>
