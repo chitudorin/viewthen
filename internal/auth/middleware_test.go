@@ -1,8 +1,10 @@
 package auth
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -310,5 +312,56 @@ func TestCSRFMiddleware(t *testing.T) {
 	chain.ServeHTTP(nonExactRec, nonExactReq)
 	if nonExactRec.Code != http.StatusForbidden {
 		t.Fatalf("POST /digest/unsubscribe/extra = %d, want 403", nonExactRec.Code)
+	}
+
+	// Multipart upload with csrf_token form field within 4 MiB passes and preserves file for handler.
+	var mpBody bytes.Buffer
+	mw := multipart.NewWriter(&mpBody)
+	_ = mw.WriteField("csrf_token", sessionToken)
+	fw, err := mw.CreateFormFile("file", "subs.csv")
+	if err != nil {
+		t.Fatalf("CreateFormFile: %v", err)
+	}
+	_, _ = fw.Write([]byte("Channel Id\nUC_x5XG1OV2P6uZZ5FSM9Ttw\n"))
+	_ = mw.Close()
+
+	mpHandler := LoadSession(st)(CSRFMiddleware(secret, false)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		f, _, err := r.FormFile("file")
+		if err != nil {
+			t.Fatalf("downstream FormFile failed: %v", err)
+		}
+		f.Close()
+		w.WriteHeader(http.StatusOK)
+	})))
+
+	mpReq := httptest.NewRequest(http.MethodPost, "/subscriptions/import/preview", &mpBody)
+	mpReq.Header.Set("Content-Type", mw.FormDataContentType())
+	mpReq.AddCookie(csrfCookie)
+	mpReq.AddCookie(&http.Cookie{Name: SessionCookieName, Value: rawToken})
+	mpRec := httptest.NewRecorder()
+	mpHandler.ServeHTTP(mpRec, mpReq)
+	if mpRec.Code != http.StatusOK {
+		t.Fatalf("multipart CSRF form POST = %d, want 200", mpRec.Code)
+	}
+
+	// Oversized (> 4 MiB) form/multipart payload without X-CSRF-Token fails safely with 413.
+	var bigBody bytes.Buffer
+	bigMW := multipart.NewWriter(&bigBody)
+	_ = bigMW.WriteField("csrf_token", sessionToken)
+	bigFW, err := bigMW.CreateFormFile("file", "huge.csv")
+	if err != nil {
+		t.Fatalf("CreateFormFile huge: %v", err)
+	}
+	_, _ = bigFW.Write(bytes.Repeat([]byte("a"), maxCSRFFormBytes+1024))
+	_ = bigMW.Close()
+
+	bigReq := httptest.NewRequest(http.MethodPost, "/subscriptions/import/preview", &bigBody)
+	bigReq.Header.Set("Content-Type", bigMW.FormDataContentType())
+	bigReq.AddCookie(csrfCookie)
+	bigReq.AddCookie(&http.Cookie{Name: SessionCookieName, Value: rawToken})
+	bigRec := httptest.NewRecorder()
+	mpHandler.ServeHTTP(bigRec, bigReq)
+	if bigRec.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("oversized multipart CSRF POST = %d, want 413", bigRec.Code)
 	}
 }
