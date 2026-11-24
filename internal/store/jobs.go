@@ -166,7 +166,8 @@ func (s *Store) CompleteIndexJob(ctx context.Context, jobID int64) error {
 }
 
 // FailOrRequeueIndexJob marks a running job as failed once attempts >= maxAttempts,
-// or requeues it with run_after delayed by retryDelay.
+// or requeues it with run_after delayed by retryDelay. It returns ErrNotFound
+// if the job does not exist or is no longer in the running state.
 func (s *Store) FailOrRequeueIndexJob(ctx context.Context, jobID int64, errMsg string, maxAttempts int, retryDelay time.Duration) (IndexJob, error) {
 	if maxAttempts <= 0 {
 		maxAttempts = 1
@@ -181,8 +182,30 @@ func (s *Store) FailOrRequeueIndexJob(ctx context.Context, jobID int64, errMsg s
 			run_after = CASE WHEN attempts >= $3 THEN run_after ELSE $4 END,
 			updated_at = NOW()
 		WHERE id = $1
+		  AND status = 'running'
 		RETURNING `+indexJobSelectCols,
 		jobID, errMsg, maxAttempts, runAfter,
+	)
+	return scanIndexJob(row)
+}
+
+// RequeueJobForQuota persists pagination progress and returns a running job to
+// the queued state scheduled for runAfter without consuming a failure attempt.
+func (s *Store) RequeueJobForQuota(ctx context.Context, jobID int64, nextPageToken string, pagesFetched int, runAfter time.Time) (IndexJob, error) {
+	row := s.pool.QueryRow(ctx, `
+		UPDATE index_jobs
+		SET status = 'queued',
+			next_page_token = $2,
+			pages_fetched = $3,
+			attempts = GREATEST(0, attempts - 1),
+			locked_at = NULL,
+			run_after = $4,
+			last_error = 'quota exhausted',
+			updated_at = NOW()
+		WHERE id = $1
+		  AND status = 'running'
+		RETURNING `+indexJobSelectCols,
+		jobID, nextPageToken, pagesFetched, runAfter.UTC(),
 	)
 	return scanIndexJob(row)
 }

@@ -207,6 +207,41 @@ func TestIndexJobsPriorityEscalationAndConcurrentSkipLocked(t *testing.T) {
 	if err != nil || failedJob.Status != "failed" || failedJob.LastError != "fatal 404" {
 		t.Fatalf("FailOrRequeueIndexJob fail = (%+v, %v)", failedJob, err)
 	}
+
+	// Stale worker cannot clobber a job that is no longer running (failed or recovered/queued).
+	if _, err := s.FailOrRequeueIndexJob(ctx, finalClaim.ID, "stale clobber", 3, time.Minute); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected ErrNotFound when failing non-running job, got %v", err)
+	}
+
+	// Verify RequeueJobForQuota and UpdateChannelIndexProgress.
+	quotaJob := proClaimed[1]
+	resumeAt := time.Now().UTC().Add(2 * time.Hour).Truncate(time.Microsecond)
+	quotaRequeued, err := s.RequeueJobForQuota(ctx, quotaJob.ID, "tok_p3", 2, resumeAt)
+	if err != nil {
+		t.Fatalf("RequeueJobForQuota: %v", err)
+	}
+	if quotaRequeued.Status != "queued" || quotaRequeued.NextPageToken != "tok_p3" || quotaRequeued.PagesFetched != 2 || quotaRequeued.Attempts != 0 {
+		t.Fatalf("unexpected RequeueJobForQuota result: %+v", quotaRequeued)
+	}
+	if _, err := s.RequeueJobForQuota(ctx, quotaJob.ID, "tok_p4", 3, resumeAt); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected ErrNotFound for RequeueJobForQuota on queued job, got %v", err)
+	}
+	// Simulate stale worker attempting FailOrRequeueIndexJob on a recovered/requeued job.
+	if _, err := s.FailOrRequeueIndexJob(ctx, quotaJob.ID, "stale worker", 3, 0); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected ErrNotFound when failing queued job, got %v", err)
+	}
+
+	indexedAt := time.Now().UTC().Truncate(time.Microsecond)
+	if err := s.UpdateChannelIndexProgress(ctx, quotaJob.ChannelID, "indexing", "tok_p3", 2, nil, ""); err != nil {
+		t.Fatalf("UpdateChannelIndexProgress indexing: %v", err)
+	}
+	if err := s.UpdateChannelIndexProgress(ctx, quotaJob.ChannelID, "ready", "", 2, &indexedAt, ""); err != nil {
+		t.Fatalf("UpdateChannelIndexProgress ready: %v", err)
+	}
+	gotCh, err := s.GetChannel(ctx, quotaJob.ChannelID)
+	if err != nil || gotCh.IndexStatus != "ready" || gotCh.PagesFetched != 2 || gotCh.LastIndexedAt == nil {
+		t.Fatalf("GetChannel after UpdateChannelIndexProgress = (%+v, %v)", gotCh, err)
+	}
 }
 
 func TestDigestLogsRepository(t *testing.T) {
