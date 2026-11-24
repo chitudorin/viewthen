@@ -180,6 +180,9 @@ func (c Config) Validate(cmd string) error {
 			errs = append(errs, errors.New("YOUTUBE_API_KEY is required"))
 		}
 	case "digest":
+		if strings.TrimSpace(c.SessionSecret) == "" {
+			errs = append(errs, errors.New("SESSION_SECRET is required"))
+		}
 		if strings.TrimSpace(c.MailFrom) == "" {
 			errs = append(errs, errors.New("MAIL_FROM is required"))
 		}

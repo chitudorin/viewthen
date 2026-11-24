@@ -148,25 +148,58 @@ func TestRunServe(t *testing.T) {
 	})
 }
 
-func TestRunStubbedSubcommands(t *testing.T) {
-	r := runner{
-		loadConfig: func() (config.Config, error) {
-			return validTestConfig(), nil
-		},
-		runServer: func(context.Context, config.Config) error {
-			t.Fatal("runServer should not be called for non-serve subcommands")
-			return nil
-		},
-	}
+func TestRunDigestCommand(t *testing.T) {
+	t.Run("dispatches with --once", func(t *testing.T) {
+		var gotOnce bool
+		r := runner{
+			loadConfig: func() (config.Config, error) {
+				return validTestConfig(), nil
+			},
+			runDigest: func(_ context.Context, cfg config.Config, opts digestOptions, stdout io.Writer) error {
+				gotOnce = opts.Once
+				if cfg.MailFrom == "" {
+					t.Error("expected MailFrom")
+				}
+				_, _ = io.WriteString(stdout, "digest ok\n")
+				return nil
+			},
+		}
+		var stdout, stderr bytes.Buffer
+		code := run(context.Background(), []string{"digest", "--once"}, &stdout, &stderr, r)
+		if code != 0 || !gotOnce || !strings.Contains(stdout.String(), "digest ok") {
+			t.Fatalf("code=%d gotOnce=%v stdout=%q stderr=%q", code, gotOnce, stdout.String(), stderr.String())
+		}
+	})
 
-	var stdout, stderr bytes.Buffer
-	code := run(context.Background(), []string{"digest"}, &stdout, &stderr, r)
-	if code != 0 {
-		t.Fatalf("digest code = %d, want 0 (stderr=%q)", code, stderr.String())
-	}
-	if !strings.Contains(stdout.String(), "viewthen digest: not yet implemented") {
-		t.Errorf("digest stdout = %q, want stub message", stdout.String())
-	}
+	t.Run("rejects invalid flags before loadConfig", func(t *testing.T) {
+		r := runner{
+			loadConfig: func() (config.Config, error) {
+				t.Fatal("loadConfig should not run on invalid flags")
+				return config.Config{}, nil
+			},
+		}
+		var stdout, stderr bytes.Buffer
+		code := run(context.Background(), []string{"digest", "--bogus"}, &stdout, &stderr, r)
+		if code != 2 || !strings.Contains(stderr.String(), "unexpected arguments for digest") {
+			t.Fatalf("code=%d stderr=%q", code, stderr.String())
+		}
+	})
+
+	t.Run("returns non-zero on digest error", func(t *testing.T) {
+		r := runner{
+			loadConfig: func() (config.Config, error) {
+				return validTestConfig(), nil
+			},
+			runDigest: func(context.Context, config.Config, digestOptions, io.Writer) error {
+				return errors.New("smtp dial boom")
+			},
+		}
+		var stdout, stderr bytes.Buffer
+		code := run(context.Background(), []string{"digest"}, &stdout, &stderr, r)
+		if code != 1 || !strings.Contains(stderr.String(), "smtp dial boom") {
+			t.Fatalf("code=%d stderr=%q", code, stderr.String())
+		}
+	})
 }
 
 func TestRunWorkerCommand(t *testing.T) {

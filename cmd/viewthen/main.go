@@ -9,12 +9,14 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
 	"github.com/chitudorin/viewthen/internal/auth"
 	"github.com/chitudorin/viewthen/internal/config"
 	"github.com/chitudorin/viewthen/internal/db"
+	"github.com/chitudorin/viewthen/internal/digest"
 	"github.com/chitudorin/viewthen/internal/discovery"
 	"github.com/chitudorin/viewthen/internal/indexer"
 	"github.com/chitudorin/viewthen/internal/store"
@@ -27,6 +29,7 @@ import (
 const (
 	workerPollInterval    = 30 * time.Second
 	workerRefreshInterval = 1 * time.Hour
+	digestPollInterval    = 5 * time.Minute
 	staleRefreshAge       = 25 * 24 * time.Hour
 	stalePurgeAge         = 30 * 24 * time.Hour
 	minSimilarityUsers    = 5
@@ -36,10 +39,15 @@ type workerOptions struct {
 	Once bool
 }
 
+type digestOptions struct {
+	Once bool
+}
+
 type runner struct {
 	loadConfig func() (config.Config, error)
 	runServer  func(ctx context.Context, cfg config.Config) error
 	runWorker  func(ctx context.Context, cfg config.Config, opts workerOptions, stdout io.Writer) error
+	runDigest  func(ctx context.Context, cfg config.Config, opts digestOptions, stdout io.Writer) error
 	runPrewarm func(ctx context.Context, cfg config.Config, opts indexer.PrewarmOptions, stdout io.Writer) error
 }
 
@@ -50,6 +58,7 @@ func defaultRunner() runner {
 		},
 		runServer:  runServe,
 		runWorker:  runWorkerCmd,
+		runDigest:  runDigestCmd,
 		runPrewarm: runPrewarmCmd,
 	}
 }
@@ -187,6 +196,100 @@ func runPrewarmCmd(ctx context.Context, cfg config.Config, opts indexer.PrewarmO
 	return nil
 }
 
+func runDigestCmd(ctx context.Context, cfg config.Config, opts digestOptions, stdout io.Writer) error {
+	mailer, err := newConfiguredMailer(ctx, cfg)
+	if err != nil {
+		return err
+	}
+	if mailer == nil {
+		return errors.New("digest mailer is not configured")
+	}
+
+	pool, err := openAndMigrate(ctx, cfg.DatabaseURL)
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+
+	st := store.New(pool)
+	discSvc, err := discovery.NewService(discovery.Config{Pool: pool})
+	if err != nil {
+		return err
+	}
+
+	digestRunner := digest.NewRunner(digest.RunnerConfig{
+		Store:         st,
+		Discovery:     discSvc,
+		Mailer:        mailer,
+		AppBaseURL:    cfg.AppBaseURL,
+		SessionSecret: cfg.SessionSecret,
+		SelfHosted:    cfg.SelfHosted,
+	})
+
+	runCycle := func() error {
+		stats, runErr := digestRunner.RunOnce(ctx)
+		if runErr != nil {
+			return runErr
+		}
+		fmt.Fprintf(stdout, "viewthen digest: sent=%d skipped_empty=%d skipped_hour=%d skipped_logged=%d paused=%d failed=%d\n",
+			stats.Sent, stats.SkippedEmpty, stats.SkippedHour, stats.SkippedAlreadyLogged, stats.PausedUsers, stats.Failed)
+		return nil
+	}
+
+	if opts.Once {
+		return runCycle()
+	}
+
+	if err := runCycle(); err != nil && ctx.Err() == nil {
+		return err
+	}
+
+	ticker := time.NewTicker(digestPollInterval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-ticker.C:
+			if err := runCycle(); err != nil && ctx.Err() == nil {
+				return err
+			}
+		}
+	}
+}
+
+func newConfiguredMailer(ctx context.Context, cfg config.Config) (digest.Mailer, error) {
+	from := strings.TrimSpace(cfg.MailFrom)
+	if from == "" {
+		return nil, nil
+	}
+	provider := strings.ToLower(strings.TrimSpace(cfg.MailProvider))
+	if provider == "" {
+		provider = "smtp"
+	}
+	switch provider {
+	case "smtp":
+		if strings.TrimSpace(cfg.SMTPHost) == "" {
+			return nil, nil
+		}
+		return &digest.SMTPMailer{
+			Host:     strings.TrimSpace(cfg.SMTPHost),
+			Port:     cfg.SMTPPort,
+			Username: cfg.SMTPUser,
+			Password: cfg.SMTPPass,
+			From:     from,
+		}, nil
+	case "ses":
+		if strings.TrimSpace(cfg.AWSRegion) == "" {
+			return nil, nil
+		}
+		return digest.NewSESv2Mailer(ctx, cfg.AWSRegion, from)
+	default:
+		return nil, fmt.Errorf("unsupported MAIL_PROVIDER %q", cfg.MailProvider)
+	}
+}
+
 func openAndMigrate(ctx context.Context, databaseURL string) (*pgxpool.Pool, error) {
 	pool, err := db.Open(ctx, databaseURL)
 	if err != nil {
@@ -208,12 +311,15 @@ func newServeServer(cfg config.Config, pool *pgxpool.Pool) *web.Server {
 	discSvc, _ := discovery.NewService(discovery.Config{
 		Pool: pool,
 	})
+	mailer, _ := newConfiguredMailer(context.Background(), cfg)
 	return web.NewServer(web.ServerConfig{
 		Addr:          cfg.ListenAddr(),
 		AppBaseURL:    cfg.AppBaseURL,
 		Store:         st,
 		FeedStore:     st,
 		RSSStore:      st,
+		DigestStore:   st,
+		Mailer:        mailer,
 		Discovery:     discSvc,
 		Subscriptions: subSvc,
 		SessionSecret: cfg.SessionSecret,
@@ -245,13 +351,14 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, r runner)
 
 	cmd := args[0]
 	var wOpts workerOptions
+	var dOpts digestOptions
 	var pOpts indexer.PrewarmOptions
 
 	switch cmd {
 	case "-h", "--help", "help":
 		writeUsage(stdout)
 		return 0
-	case "serve", "digest":
+	case "serve":
 		if len(args) > 1 {
 			if args[1] == "-h" || args[1] == "--help" {
 				writeUsage(stdout)
@@ -260,6 +367,13 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, r runner)
 			fmt.Fprintf(stderr, "unexpected arguments for %s: %v\n\n", cmd, args[1:])
 			writeUsage(stderr)
 			return 2
+		}
+	case "digest":
+		var exitCode int
+		var done bool
+		dOpts, exitCode, done = parseDigestArgs(args[1:], stdout, stderr)
+		if done {
+			return exitCode
 		}
 	case "worker":
 		var exitCode int
@@ -307,7 +421,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, r runner)
 		}
 		return 0
 	case "digest":
-		fmt.Fprintln(stdout, "viewthen digest: not yet implemented")
+		if err := r.runDigest(ctx, cfg, dOpts, stdout); err != nil {
+			fmt.Fprintf(stderr, "digest error: %v\n", err)
+			return 1
+		}
 		return 0
 	case "prewarm":
 		if err := r.runPrewarm(ctx, cfg, pOpts, stdout); err != nil {
@@ -337,6 +454,29 @@ func parseWorkerArgs(args []string, stdout, stderr io.Writer) (workerOptions, in
 	}
 	if fs.NArg() > 0 {
 		fmt.Fprintf(stderr, "unexpected arguments for worker: %v\n\n", fs.Args())
+		writeUsage(stderr)
+		return opts, 2, true
+	}
+	return opts, 0, false
+}
+
+func parseDigestArgs(args []string, stdout, stderr io.Writer) (digestOptions, int, bool) {
+	var opts digestOptions
+	fs := flag.NewFlagSet("digest", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	fs.BoolVar(&opts.Once, "once", false, "run one digest cycle and exit")
+
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			writeUsage(stdout)
+			return opts, 0, true
+		}
+		fmt.Fprintf(stderr, "unexpected arguments for digest: %v\n\n", err)
+		writeUsage(stderr)
+		return opts, 2, true
+	}
+	if fs.NArg() > 0 {
+		fmt.Fprintf(stderr, "unexpected arguments for digest: %v\n\n", fs.Args())
 		writeUsage(stderr)
 		return opts, 2, true
 	}
@@ -378,7 +518,7 @@ func writeUsage(w io.Writer) {
 Commands:
   serve     Start the ViewThen HTTP server
   worker    Run the channel ingestion worker (--once)
-  digest    Send scheduled email digests
+  digest    Send scheduled email digests (--once)
   prewarm   Prewarm curated seed channel metadata (--limit N, --dry-run)
 `)
 }
