@@ -17,6 +17,7 @@ import (
 	"github.com/chitudorin/viewthen/internal/db"
 	"github.com/chitudorin/viewthen/internal/indexer"
 	"github.com/chitudorin/viewthen/internal/store"
+	"github.com/chitudorin/viewthen/internal/subscriptions"
 	"github.com/chitudorin/viewthen/internal/web"
 	"github.com/chitudorin/viewthen/internal/youtube"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -199,9 +200,14 @@ func openAndMigrate(ctx context.Context, databaseURL string) (*pgxpool.Pool, err
 
 func newServeServer(cfg config.Config, pool *pgxpool.Pool) *web.Server {
 	st := store.New(pool)
+	subSvc := subscriptions.NewService(subscriptions.Config{
+		Store:      st,
+		SelfHosted: cfg.SelfHosted,
+	})
 	return web.NewServer(web.ServerConfig{
 		Addr:          cfg.ListenAddr(),
 		Store:         st,
+		Subscriptions: subSvc,
 		SessionSecret: cfg.SessionSecret,
 		CookieSecure:  cfg.CookieSecure,
 		SelfHosted:    cfg.SelfHosted,

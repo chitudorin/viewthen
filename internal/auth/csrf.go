@@ -4,12 +4,16 @@ import (
 	"context"
 	"crypto/hmac"
 	"encoding/hex"
+	"errors"
 	"net/http"
 	"strings"
 	"time"
 )
 
-const csrfCookieMaxAge = 30 * 24 * time.Hour
+const (
+	csrfCookieMaxAge = 30 * 24 * time.Hour
+	maxCSRFFormBytes = 4 << 20 // 4 MiB
+)
 
 // CSRFMiddleware ensures a vt_csrf cookie is present and validates HMAC-SHA256 CSRF tokens
 // on mutating HTTP methods (POST, PUT, PATCH, DELETE), except exact path /digest/unsubscribe.
@@ -22,7 +26,24 @@ func CSRFMiddleware(secret string, cookieSecure bool) func(http.Handler) http.Ha
 			}
 
 			if isMutatingMethod(r.Method) && r.URL.Path != "/digest/unsubscribe" {
-				if nonce == "" || !validateCSRFRequest(r, secret, nonce) {
+				if nonce == "" {
+					if wantsJSON(r) {
+						writeJSONError(w, http.StatusForbidden, "invalid CSRF token")
+						return
+					}
+					http.Error(w, "forbidden: invalid CSRF token", http.StatusForbidden)
+					return
+				}
+				valid, tooLarge := validateCSRFRequest(w, r, secret, nonce)
+				if tooLarge {
+					if wantsJSON(r) {
+						writeJSONError(w, http.StatusRequestEntityTooLarge, "request body exceeds limit")
+						return
+					}
+					http.Error(w, "request entity too large", http.StatusRequestEntityTooLarge)
+					return
+				}
+				if !valid {
 					if wantsJSON(r) {
 						writeJSONError(w, http.StatusForbidden, "invalid CSRF token")
 						return
@@ -91,21 +112,40 @@ func computeCSRFToken(secret, binding, nonce string) string {
 	return hex.EncodeToString(mac)
 }
 
-func validateCSRFRequest(r *http.Request, secret, nonce string) bool {
+func validateCSRFRequest(w http.ResponseWriter, r *http.Request, secret, nonce string) (valid bool, tooLarge bool) {
 	if secret == "" || nonce == "" {
-		return false
+		return false, false
 	}
 
 	got := strings.TrimSpace(r.Header.Get("X-CSRF-Token"))
 	if got == "" {
+		if r.Body != nil {
+			r.Body = http.MaxBytesReader(w, r.Body, maxCSRFFormBytes)
+		}
+		ct := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type")))
+		if strings.HasPrefix(ct, "multipart/form-data") {
+			if err := r.ParseMultipartForm(maxCSRFFormBytes); err != nil {
+				var mbe *http.MaxBytesError
+				if errors.As(err, &mbe) {
+					return false, true
+				}
+			}
+		} else if strings.HasPrefix(ct, "application/x-www-form-urlencoded") {
+			if err := r.ParseForm(); err != nil {
+				var mbe *http.MaxBytesError
+				if errors.As(err, &mbe) {
+					return false, true
+				}
+			}
+		}
 		got = strings.TrimSpace(r.PostFormValue("csrf_token"))
 	}
 	if got == "" {
-		return false
+		return false, false
 	}
 
 	expected := computeCSRFToken(secret, csrfBindingKey(r), nonce)
-	return hmac.Equal([]byte(got), []byte(expected))
+	return hmac.Equal([]byte(got), []byte(expected)), false
 }
 
 func isMutatingMethod(method string) bool {

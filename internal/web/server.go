@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/chitudorin/viewthen/internal/auth"
+	"github.com/chitudorin/viewthen/internal/subscriptions"
 )
 
 const (
@@ -48,6 +49,7 @@ type ServerConfig struct {
 	ReadinessCheck  ReadinessFunc
 	ShutdownTimeout time.Duration
 	Store           auth.AuthStore
+	Subscriptions   *subscriptions.Service
 	SessionSecret   string
 	CookieSecure    bool
 	SelfHosted      bool
@@ -90,6 +92,19 @@ func NewServer(cfg ServerConfig) *Server {
 	})
 	authHandler.RegisterRoutes(appMux)
 	appMux.Handle("GET /subscriptions", auth.RequireAuth(http.HandlerFunc(s.handleSubscriptionsStub)))
+
+	subSvc := cfg.Subscriptions
+	if subSvc == nil {
+		if subStore, ok := cfg.Store.(subscriptions.Store); ok {
+			subSvc = subscriptions.NewService(subscriptions.Config{
+				Store:      subStore,
+				SelfHosted: cfg.SelfHosted,
+			})
+		}
+	}
+	if subSvc != nil {
+		subscriptions.NewHandler(subSvc).RegisterRoutes(appMux)
+	}
 
 	protectedApp := auth.LoadSession(cfg.Store)(auth.CSRFMiddleware(cfg.SessionSecret, cfg.CookieSecure)(appMux))
 

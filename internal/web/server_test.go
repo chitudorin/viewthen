@@ -1,19 +1,28 @@
 package web
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"mime/multipart"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"os"
+	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/chitudorin/viewthen/internal/auth"
+	"github.com/chitudorin/viewthen/internal/db"
 	"github.com/chitudorin/viewthen/internal/store"
+	"github.com/chitudorin/viewthen/internal/subscriptions"
 )
 
 type pipeAddr string
@@ -281,5 +290,476 @@ func TestSubscriptionsStubRequiresAuthAndRendersUser(t *testing.T) {
 	body := authRec.Body.String()
 	if !strings.Contains(body, "Retro Viewer") || !strings.Contains(body, `action="/auth/logout"`) || !strings.Contains(body, `name="csrf_token"`) {
 		t.Fatalf("unexpected /subscriptions body:\n%s", body)
+	}
+}
+
+const defaultWebTestDatabaseURL = "postgres://viewthen:viewthen@127.0.0.1:5432/viewthen_test?sslmode=disable"
+
+func openWebTestStore(t *testing.T) *store.Store {
+	t.Helper()
+	dsn := strings.TrimSpace(os.Getenv("TEST_DATABASE_URL"))
+	if dsn == "" {
+		dsn = defaultWebTestDatabaseURL
+	}
+	u, err := url.Parse(dsn)
+	if err != nil {
+		t.Fatalf("invalid TEST_DATABASE_URL %q: %v", dsn, err)
+	}
+	if strings.TrimPrefix(u.Path, "/") == "viewthen" {
+		t.Fatalf("refusing to run destructive tests against main database %q", dsn)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	pool, err := db.Open(ctx, dsn)
+	if err != nil {
+		t.Fatalf("open test db: %v", err)
+	}
+	t.Cleanup(pool.Close)
+
+	if err := db.Migrate(ctx, pool); err != nil {
+		t.Fatalf("migrate test db: %v", err)
+	}
+
+	_, err = pool.Exec(ctx, `
+		TRUNCATE TABLE
+			channel_similarities,
+			discovery_impressions,
+			digest_logs,
+			index_jobs,
+			quota_usage,
+			watch_later,
+			watch_state,
+			user_subscriptions,
+			videos,
+			channels,
+			sessions,
+			users
+		RESTART IDENTITY CASCADE
+	`)
+	if err != nil {
+		t.Fatalf("truncate test tables: %v", err)
+	}
+
+	return store.New(pool)
+}
+
+var csrfHiddenInputRe = regexp.MustCompile(`name="csrf_token"\s+value="([^"]+)"`)
+
+func createAuthenticatedSession(t *testing.T, srv *Server, st *store.Store, email, plan string, year int16) (store.User, *http.Cookie, *http.Cookie, string) {
+	t.Helper()
+	ctx := context.Background()
+
+	u, err := st.UpsertGoogleUser(ctx, store.UpsertGoogleUserParams{Email: email, DisplayName: email})
+	if err != nil {
+		t.Fatalf("UpsertGoogleUser: %v", err)
+	}
+	if plan != "" && plan != "free" {
+		u, err = st.UpdateUserPlan(ctx, u.ID, plan)
+		if err != nil {
+			t.Fatalf("UpdateUserPlan: %v", err)
+		}
+	}
+	if year != 0 && year != u.SelectedYear {
+		u, err = st.UpdateUserPreferences(ctx, store.UpdateUserPreferencesParams{
+			UserID:       u.ID,
+			SelectedYear: year,
+			Timezone:     "UTC",
+		})
+		if err != nil {
+			t.Fatalf("UpdateUserPreferences: %v", err)
+		}
+	}
+
+	rawToken := fmt.Sprintf("session-%d-%s", u.ID, email)
+	if _, err := st.CreateSession(ctx, auth.HashSessionToken(rawToken), u.ID, time.Now().UTC().Add(24*time.Hour)); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	sessionCookie := &http.Cookie{Name: auth.SessionCookieName, Value: rawToken}
+
+	req := httptest.NewRequest(http.MethodGet, "/subscriptions", nil)
+	req.AddCookie(sessionCookie)
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /subscriptions = %d, want 200", rec.Code)
+	}
+
+	var csrfCookie *http.Cookie
+	for _, c := range rec.Result().Cookies() {
+		if c.Name == auth.CSRFCookieName {
+			csrfCookie = c
+		}
+	}
+	if csrfCookie == nil || csrfCookie.Value == "" {
+		t.Fatal("missing vt_csrf cookie")
+	}
+	m := csrfHiddenInputRe.FindStringSubmatch(rec.Body.String())
+	if len(m) != 2 {
+		t.Fatalf("missing csrf_token in /subscriptions HTML:\n%s", rec.Body.String())
+	}
+	return u, sessionCookie, csrfCookie, m[1]
+}
+
+func TestSubscriptionsIntegration_EraPreviewStatusSwapPriorityAndCSRF(t *testing.T) {
+	st := openWebTestStore(t)
+	ctx := context.Background()
+
+	const secret = "integration-test-secret"
+	srv := NewServer(ServerConfig{
+		Store:         st,
+		Subscriptions: subscriptions.NewService(subscriptions.Config{Store: st, SelfHosted: false}),
+		SessionSecret: secret,
+		SelfHosted:    false,
+	})
+
+	freeUser, freeSess, freeCSRFCookie, freeCSRFToken := createAuthenticatedSession(t, srv, st, "free@example.com", "free", 2013)
+	proUser, proSess, proCSRFCookie, proCSRFToken := createAuthenticatedSession(t, srv, st, "pro@example.com", "pro", 2013)
+
+	// Seed 16 ready channels active in 2013, 4 indexing channels with 2013 era videos,
+	// 4 ready channels active in 2010 only, and 6 uncached channels in the CSV.
+	var csvBuf strings.Builder
+	csvBuf.WriteString("Channel Id,Channel Url,Channel Title\n")
+
+	var ready2013IDs []string
+	for i := 0; i < 16; i++ {
+		id := fmt.Sprintf("UC%022d", 100+i)
+		ready2013IDs = append(ready2013IDs, id)
+		if _, err := st.UpsertChannel(ctx, store.Channel{ID: id, Title: fmt.Sprintf("Ready2013_%02d", i), IndexStatus: "ready"}); err != nil {
+			t.Fatalf("upsert ready2013: %v", err)
+		}
+		if err := st.UpsertVideos(ctx, []store.Video{{
+			ID:          fmt.Sprintf("v2013_%02d", i),
+			ChannelID:   id,
+			Title:       "2013 Upload",
+			PublishedAt: time.Date(2013, 7, 1, 12, 0, 0, 0, time.UTC),
+		}}); err != nil {
+			t.Fatalf("upsert video 2013: %v", err)
+		}
+		csvBuf.WriteString(id + ",,\n")
+	}
+
+	var indexingIDs []string
+	for i := 0; i < 4; i++ {
+		id := fmt.Sprintf("UC%022d", 200+i)
+		indexingIDs = append(indexingIDs, id)
+		if _, err := st.UpsertChannel(ctx, store.Channel{ID: id, Title: fmt.Sprintf("Indexing_%02d", i), IndexStatus: "indexing"}); err != nil {
+			t.Fatalf("upsert indexing: %v", err)
+		}
+		// Give each indexing channel a 2013 video so preview ranks them in the top 20 active 2013 channels
+		// while their index_status remains 'indexing'.
+		if err := st.UpsertVideos(ctx, []store.Video{{
+			ID:          fmt.Sprintf("vidx_%02d", i),
+			ChannelID:   id,
+			Title:       "Indexing 2013 Upload",
+			PublishedAt: time.Date(2013, 8, 1, 12, 0, 0, 0, time.UTC),
+		}}); err != nil {
+			t.Fatalf("upsert indexing video: %v", err)
+		}
+		csvBuf.WriteString(id + ",,\n")
+	}
+
+	for i := 0; i < 4; i++ {
+		id := fmt.Sprintf("UC%022d", 300+i)
+		if _, err := st.UpsertChannel(ctx, store.Channel{ID: id, Title: fmt.Sprintf("Ready2010_%02d", i), IndexStatus: "ready"}); err != nil {
+			t.Fatalf("upsert ready2010: %v", err)
+		}
+		if err := st.UpsertVideos(ctx, []store.Video{{
+			ID:          fmt.Sprintf("v2010_%02d", i),
+			ChannelID:   id,
+			Title:       "2010 Upload",
+			PublishedAt: time.Date(2010, 5, 1, 12, 0, 0, 0, time.UTC),
+		}}); err != nil {
+			t.Fatalf("upsert video 2010: %v", err)
+		}
+		csvBuf.WriteString(id + ",,\n")
+	}
+
+	for i := 0; i < 6; i++ {
+		id := fmt.Sprintf("UC%022d", 400+i)
+		csvBuf.WriteString(fmt.Sprintf("%s,,Uncached_%02d\n", id, i))
+	}
+
+	// CSRF protection: POST without CSRF token is rejected 403.
+	noCSRFReq := httptest.NewRequest(http.MethodPost, "/subscriptions/import/preview", strings.NewReader(`{"csv":"Channel Id\nUC0000000000000000000100\n"}`))
+	noCSRFReq.Header.Set("Content-Type", "application/json")
+	noCSRFReq.Header.Set("Accept", "application/json")
+	noCSRFReq.AddCookie(freeSess)
+	noCSRFRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(noCSRFRec, noCSRFReq)
+	if noCSRFRec.Code != http.StatusForbidden {
+		t.Fatalf("POST without CSRF = %d, want 403", noCSRFRec.Code)
+	}
+
+	// Multipart preview with csrf_token form field auto-selects 20 cached active 2013 channels on Free.
+	var mpBody bytes.Buffer
+	mw := multipart.NewWriter(&mpBody)
+	_ = mw.WriteField("csrf_token", freeCSRFToken)
+	fw, err := mw.CreateFormFile("file", "subscriptions.csv")
+	if err != nil {
+		t.Fatalf("CreateFormFile: %v", err)
+	}
+	_, _ = fw.Write([]byte(csvBuf.String()))
+	_ = mw.Close()
+
+	prevReq := httptest.NewRequest(http.MethodPost, "/subscriptions/import/preview", &mpBody)
+	prevReq.Header.Set("Content-Type", mw.FormDataContentType())
+	prevReq.AddCookie(freeSess)
+	prevReq.AddCookie(freeCSRFCookie)
+	prevRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(prevRec, prevReq)
+	if prevRec.Code != http.StatusOK {
+		t.Fatalf("POST /subscriptions/import/preview = %d, body=%s", prevRec.Code, prevRec.Body.String())
+	}
+
+	var preview subscriptions.ImportPreview
+	if err := json.Unmarshal(prevRec.Body.Bytes(), &preview); err != nil {
+		t.Fatalf("decode preview JSON: %v", err)
+	}
+	if preview.Cap != 20 || preview.SelectedCount != 20 || preview.TotalParsed != 30 {
+		t.Fatalf("unexpected preview summary: cap=%d selected=%d parsed=%d", preview.Cap, preview.SelectedCount, preview.TotalParsed)
+	}
+	for i := 0; i < 20; i++ {
+		if !preview.Channels[i].Selected || preview.Channels[i].SelectedYearCount == 0 {
+			t.Fatalf("expected top 20 selected channels to be cached active 2013, got [%d]=%+v", i, preview.Channels[i])
+		}
+	}
+
+	// Confirm the 20 selected channels on Free via X-CSRF-Token.
+	confirmPayload, _ := json.Marshal(map[string]any{"channel_ids": preview.SelectedIDs})
+	confReq := httptest.NewRequest(http.MethodPost, "/subscriptions/import/confirm", bytes.NewReader(confirmPayload))
+	confReq.Header.Set("Content-Type", "application/json")
+	confReq.Header.Set("X-CSRF-Token", freeCSRFToken)
+	confReq.AddCookie(freeSess)
+	confReq.AddCookie(freeCSRFCookie)
+	confRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(confRec, confReq)
+	if confRec.Code != http.StatusOK {
+		t.Fatalf("POST /subscriptions/import/confirm = %d, body=%s", confRec.Code, confRec.Body.String())
+	}
+
+	// Live GET /api/subscriptions/status formats "16 of 20 ready, 4 indexing".
+	statusReq := httptest.NewRequest(http.MethodGet, "/api/subscriptions/status", nil)
+	statusReq.AddCookie(freeSess)
+	statusRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(statusRec, statusReq)
+	if statusRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/subscriptions/status = %d, body=%s", statusRec.Code, statusRec.Body.String())
+	}
+	var statusResp subscriptions.StatusResult
+	if err := json.Unmarshal(statusRec.Body.Bytes(), &statusResp); err != nil {
+		t.Fatalf("decode status JSON: %v", err)
+	}
+	if statusResp.Cap != 20 || statusResp.Status.Summary != "16 of 20 ready, 4 indexing" {
+		t.Fatalf("unexpected status response: %+v", statusResp)
+	}
+
+	// Free user at 20 cap: subscribing to a 21st channel returns 409 Conflict JSON.
+	newID := "UC0000000000000000000900"
+	capReq := httptest.NewRequest(http.MethodPost, "/subscriptions/subscribe", strings.NewReader(fmt.Sprintf(`{"channel_id":%q,"title":"Over Cap"}`, newID)))
+	capReq.Header.Set("Content-Type", "application/json")
+	capReq.Header.Set("X-CSRF-Token", freeCSRFToken)
+	capReq.AddCookie(freeSess)
+	capReq.AddCookie(freeCSRFCookie)
+	capRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(capRec, capReq)
+	if capRec.Code != http.StatusConflict {
+		t.Fatalf("subscribe over Free cap = %d, want 409 (%s)", capRec.Code, capRec.Body.String())
+	}
+
+	// Bogus swap_channel_id at cap cannot bypass cap (409 Conflict).
+	bogusSwapReq := httptest.NewRequest(http.MethodPost, "/subscriptions/subscribe", strings.NewReader(fmt.Sprintf(`{"channel_id":%q,"swap_channel_id":"UC0000000000000000000999"}`, newID)))
+	bogusSwapReq.Header.Set("Content-Type", "application/json")
+	bogusSwapReq.Header.Set("X-CSRF-Token", freeCSRFToken)
+	bogusSwapReq.AddCookie(freeSess)
+	bogusSwapReq.AddCookie(freeCSRFCookie)
+	bogusSwapRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(bogusSwapRec, bogusSwapReq)
+	if bogusSwapRec.Code != http.StatusConflict {
+		t.Fatalf("bogus swap at cap = %d, want 409 (%s)", bogusSwapRec.Code, bogusSwapRec.Body.String())
+	}
+
+	// Valid atomic channel swap succeeds (removes indexingIDs[0], adds newID).
+	swapReq := httptest.NewRequest(http.MethodPost, "/subscriptions/subscribe", strings.NewReader(fmt.Sprintf(`{"channel_id":%q,"title":"Swapped In","swap_channel_id":%q}`, newID, indexingIDs[0])))
+	swapReq.Header.Set("Content-Type", "application/json")
+	swapReq.Header.Set("X-CSRF-Token", freeCSRFToken)
+	swapReq.AddCookie(freeSess)
+	swapReq.AddCookie(freeCSRFCookie)
+	swapRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(swapRec, swapReq)
+	if swapRec.Code != http.StatusOK {
+		t.Fatalf("valid atomic swap = %d, body=%s", swapRec.Code, swapRec.Body.String())
+	}
+
+	// Verify Free user's backfill job priority = 2.
+	var freeJobPriority int16
+	if err := st.Pool().QueryRow(ctx, `SELECT priority FROM index_jobs WHERE channel_id = $1 AND job_type = 'backfill'`, newID).Scan(&freeJobPriority); err != nil {
+		t.Fatalf("query free job priority: %v", err)
+	}
+	if freeJobPriority != 2 {
+		t.Fatalf("free job priority = %d, want 2", freeJobPriority)
+	}
+
+	// Pro user importing/subscribing enqueues priority=1 backfill job.
+	proSubID := "UC0000000000000000000901"
+	proSubReq := httptest.NewRequest(http.MethodPost, "/subscriptions/subscribe", strings.NewReader(fmt.Sprintf(`{"channel_id":%q,"title":"Pro Channel"}`, proSubID)))
+	proSubReq.Header.Set("Content-Type", "application/json")
+	proSubReq.Header.Set("X-CSRF-Token", proCSRFToken)
+	proSubReq.AddCookie(proSess)
+	proSubReq.AddCookie(proCSRFCookie)
+	proSubRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(proSubRec, proSubReq)
+	if proSubRec.Code != http.StatusOK {
+		t.Fatalf("pro subscribe = %d, body=%s", proSubRec.Code, proSubRec.Body.String())
+	}
+	var proJobPriority int16
+	if err := st.Pool().QueryRow(ctx, `SELECT priority FROM index_jobs WHERE channel_id = $1 AND job_type = 'backfill'`, proSubID).Scan(&proJobPriority); err != nil {
+		t.Fatalf("query pro job priority: %v", err)
+	}
+	if proJobPriority != 1 {
+		t.Fatalf("pro job priority = %d, want 1", proJobPriority)
+	}
+	_ = freeUser
+	_ = proUser
+	_ = ready2013IDs
+}
+
+func TestSubscriptionsIntegration_Concurrent20And500CapsAndSelfHostedUnlimited(t *testing.T) {
+	st := openWebTestStore(t)
+	ctx := context.Background()
+
+	srv := NewServer(ServerConfig{
+		Store:         st,
+		Subscriptions: subscriptions.NewService(subscriptions.Config{Store: st, SelfHosted: false}),
+		SessionSecret: "cap-concurrency-secret",
+		SelfHosted:    false,
+	})
+
+	_, freeSess, freeCSRFCookie, freeCSRFToken := createAuthenticatedSession(t, srv, st, "conc-free@example.com", "free", 2013)
+	proUser, proSess, proCSRFCookie, proCSRFToken := createAuthenticatedSession(t, srv, st, "conc-pro@example.com", "pro", 2013)
+
+	// 1. Concurrent 20 cap enforcement on Free via HTTP POST /subscriptions/subscribe.
+	const freeAttempts = 28
+	var freeOK atomic.Int32
+	var freeConflict atomic.Int32
+	var errMu sync.Mutex
+	var unexpected []string
+
+	var wg sync.WaitGroup
+	startFree := make(chan struct{})
+	for i := 0; i < freeAttempts; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			<-startFree
+			id := fmt.Sprintf("UC%022d", 1000+idx)
+			req := httptest.NewRequest(http.MethodPost, "/subscriptions/subscribe", strings.NewReader(fmt.Sprintf(`{"channel_id":%q}`, id)))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("X-CSRF-Token", freeCSRFToken)
+			req.AddCookie(freeSess)
+			req.AddCookie(freeCSRFCookie)
+			rec := httptest.NewRecorder()
+			srv.Handler().ServeHTTP(rec, req)
+			switch rec.Code {
+			case http.StatusOK:
+				freeOK.Add(1)
+			case http.StatusConflict:
+				freeConflict.Add(1)
+			default:
+				errMu.Lock()
+				unexpected = append(unexpected, fmt.Sprintf("free[%d]=%d:%s", idx, rec.Code, rec.Body.String()))
+				errMu.Unlock()
+			}
+		}(i)
+	}
+	close(startFree)
+	wg.Wait()
+
+	if len(unexpected) > 0 {
+		t.Fatalf("unexpected concurrent free errors: %v", unexpected)
+	}
+	if freeOK.Load() != 20 || freeConflict.Load() != freeAttempts-20 {
+		t.Fatalf("concurrent free = (ok=%d, conflict=%d), want (20, %d)", freeOK.Load(), freeConflict.Load(), freeAttempts-20)
+	}
+
+	// 2. Concurrent 500 cap enforcement on Pro: seed 495 subscriptions, then race 12 HTTP subscribes -> 5 OK, 7 Conflict.
+	proSeed := make([]store.ChannelImportInput, 495)
+	for i := 0; i < 495; i++ {
+		proSeed[i] = store.ChannelImportInput{ChannelID: fmt.Sprintf("UC%022d", 2000+i)}
+	}
+	if _, err := st.BulkImportSubscriptions(ctx, proUser.ID, proSeed, 500, 1, 2013); err != nil {
+		t.Fatalf("seed 495 pro channels: %v", err)
+	}
+
+	const proRaceAttempts = 12
+	var proOK atomic.Int32
+	var proConflict atomic.Int32
+	startPro := make(chan struct{})
+	for i := 0; i < proRaceAttempts; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			<-startPro
+			id := fmt.Sprintf("UC%022d", 3000+idx)
+			req := httptest.NewRequest(http.MethodPost, "/subscriptions/subscribe", strings.NewReader(fmt.Sprintf(`{"channel_id":%q}`, id)))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("X-CSRF-Token", proCSRFToken)
+			req.AddCookie(proSess)
+			req.AddCookie(proCSRFCookie)
+			rec := httptest.NewRecorder()
+			srv.Handler().ServeHTTP(rec, req)
+			switch rec.Code {
+			case http.StatusOK:
+				proOK.Add(1)
+			case http.StatusConflict:
+				proConflict.Add(1)
+			default:
+				errMu.Lock()
+				unexpected = append(unexpected, fmt.Sprintf("pro[%d]=%d:%s", idx, rec.Code, rec.Body.String()))
+				errMu.Unlock()
+			}
+		}(i)
+	}
+	close(startPro)
+	wg.Wait()
+
+	if len(unexpected) > 0 {
+		t.Fatalf("unexpected concurrent pro errors: %v", unexpected)
+	}
+	if proOK.Load() != 5 || proConflict.Load() != proRaceAttempts-5 {
+		t.Fatalf("concurrent pro = (ok=%d, conflict=%d), want (5, %d)", proOK.Load(), proConflict.Load(), proRaceAttempts-5)
+	}
+
+	// 3. SELF_HOSTED=true allows unlimited subscriptions even on a free-plan user (> 500 channels).
+	shSrv := NewServer(ServerConfig{
+		Store:         st,
+		Subscriptions: subscriptions.NewService(subscriptions.Config{Store: st, SelfHosted: true}),
+		SessionSecret: "self-hosted-secret",
+		SelfHosted:    true,
+	})
+	_, shSess, shCSRFCookie, shCSRFToken := createAuthenticatedSession(t, shSrv, st, "selfhosted@example.com", "free", 2013)
+
+	ids := make([]string, 510)
+	for i := 0; i < 510; i++ {
+		ids[i] = fmt.Sprintf("UC%022d", 4000+i)
+	}
+	shPayload, _ := json.Marshal(map[string]any{"channel_ids": ids})
+	shReq := httptest.NewRequest(http.MethodPost, "/subscriptions/import/confirm", bytes.NewReader(shPayload))
+	shReq.Header.Set("Content-Type", "application/json")
+	shReq.Header.Set("X-CSRF-Token", shCSRFToken)
+	shReq.AddCookie(shSess)
+	shReq.AddCookie(shCSRFCookie)
+	shRec := httptest.NewRecorder()
+	shSrv.Handler().ServeHTTP(shRec, shReq)
+	if shRec.Code != http.StatusOK {
+		t.Fatalf("self-hosted 510 confirm = %d, body=%s", shRec.Code, shRec.Body.String())
+	}
+	var shConfirm subscriptions.ConfirmImportResult
+	if err := json.Unmarshal(shRec.Body.Bytes(), &shConfirm); err != nil {
+		t.Fatalf("decode self-hosted confirm: %v", err)
+	}
+	if shConfirm.Cap != 0 || shConfirm.Import.TotalSubscriptions != 510 {
+		t.Fatalf("self-hosted confirm = %+v, want cap=0 total=510", shConfirm)
 	}
 }
