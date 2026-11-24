@@ -116,6 +116,16 @@ type candidateQueryParams struct {
 // ranked by country/language match, topic overlap, and Ochiai similarity (shared_users >= 5),
 // and records returned channel impressions into discovery_impressions.
 func (s *Service) Recommend(ctx context.Context, userID int64, projected timeproj.ProjectedDate) ([]Recommendation, error) {
+	return s.recommend(ctx, userID, projected, true)
+}
+
+// Preview returns the same up to 3 unsubscribed channel recommendations as Recommend
+// without recording impressions into discovery_impressions, preserving cooldown windows.
+func (s *Service) Preview(ctx context.Context, userID int64, projected timeproj.ProjectedDate) ([]Recommendation, error) {
+	return s.recommend(ctx, userID, projected, false)
+}
+
+func (s *Service) recommend(ctx context.Context, userID int64, projected timeproj.ProjectedDate, recordImpressions bool) ([]Recommendation, error) {
 	if userID <= 0 {
 		return nil, errors.New("discovery: valid userID is required")
 	}
@@ -126,7 +136,11 @@ func (s *Service) Recommend(ctx context.Context, userID int64, projected timepro
 	nowUTC := s.now().UTC()
 	cutoff := nowUTC.AddDate(0, 0, -s.cooldownDays)
 
-	tx, err := s.pool.Begin(ctx)
+	txOpts := pgx.TxOptions{AccessMode: pgx.ReadOnly}
+	if recordImpressions {
+		txOpts.AccessMode = pgx.ReadWrite
+	}
+	tx, err := s.pool.BeginTx(ctx, txOpts)
 	if err != nil {
 		return nil, err
 	}
@@ -174,7 +188,7 @@ func (s *Service) Recommend(ctx context.Context, userID int64, projected timepro
 		}
 	}
 
-	if len(results) > 0 {
+	if recordImpressions && len(results) > 0 {
 		shownChannelIDs := make([]string, len(results))
 		for i, rec := range results {
 			shownChannelIDs[i] = rec.ChannelID

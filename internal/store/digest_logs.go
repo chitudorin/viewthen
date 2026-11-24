@@ -88,3 +88,22 @@ func (s *Store) CountUserSamplesOnDate(ctx context.Context, userID int64, date t
 	}
 	return count, nil
 }
+
+// HasDailyDigestLog reports whether userID already has a daily digest log entry on date.
+func (s *Store) HasDailyDigestLog(ctx context.Context, userID int64, date time.Time) (bool, error) {
+	day := dateOnlyUTC(date)
+	var exists bool
+	err := s.pool.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1
+			FROM digest_logs
+			WHERE user_id = $1
+			  AND digest_date = $2
+			  AND kind = 'daily'
+		)
+	`, userID, day).Scan(&exists)
+	if err != nil {
+		return false, err
+	}
+	return exists, nil
+}
