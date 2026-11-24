@@ -157,7 +157,12 @@ func (s *Server) handleSettingsSave(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "store unavailable", http.StatusServiceUnavailable)
 		return
 	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxActionBodyBytes)
 	if err := r.ParseForm(); err != nil {
+		if isActionMaxBytesError(err) {
+			http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
+			return
+		}
 		http.Redirect(w, r, "/settings?error="+url.QueryEscape("Invalid form submission."), http.StatusSeeOther)
 		return
 	}
@@ -218,7 +223,12 @@ func (s *Server) handleSettingsPlan(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "store unavailable", http.StatusServiceUnavailable)
 		return
 	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxActionBodyBytes)
 	if err := r.ParseForm(); err != nil {
+		if isActionMaxBytesError(err) {
+			http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
+			return
+		}
 		http.Redirect(w, r, "/settings?error="+url.QueryEscape("Invalid form submission."), http.StatusSeeOther)
 		return
 	}

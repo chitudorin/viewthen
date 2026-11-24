@@ -381,6 +381,31 @@ func TestAuthenticatedPagesWatchStateSettingsAndSelfHostedPlan(t *testing.T) {
 	if shUpdated.Plan != "pro" {
 		t.Fatalf("shUpdated.Plan = %q, want pro", shUpdated.Plan)
 	}
+
+	// Settings form bodies larger than maxActionBodyBytes (64 KiB) return 413 Request Entity Too Large.
+	oversizedBody := "selected_year=2013&timezone=" + strings.Repeat("a", maxActionBodyBytes+1024)
+	bigSaveReq := httptest.NewRequest(http.MethodPost, "/settings", strings.NewReader(oversizedBody))
+	bigSaveReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	bigSaveReq.Header.Set("X-CSRF-Token", csrfToken)
+	bigSaveReq.AddCookie(sessCookie)
+	bigSaveReq.AddCookie(csrfCookie)
+	bigSaveRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(bigSaveRec, bigSaveReq)
+	if bigSaveRec.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("oversized POST /settings = %d, want 413", bigSaveRec.Code)
+	}
+
+	oversizedPlanBody := "plan=pro&pad=" + strings.Repeat("b", maxActionBodyBytes+1024)
+	bigPlanReq := httptest.NewRequest(http.MethodPost, "/settings/plan", strings.NewReader(oversizedPlanBody))
+	bigPlanReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	bigPlanReq.Header.Set("X-CSRF-Token", shCSRFToken)
+	bigPlanReq.AddCookie(shSess)
+	bigPlanReq.AddCookie(shCSRFCookie)
+	bigPlanRec := httptest.NewRecorder()
+	shSrv.Handler().ServeHTTP(bigPlanRec, bigPlanReq)
+	if bigPlanRec.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("oversized POST /settings/plan = %d, want 413", bigPlanRec.Code)
+	}
 }
 
 func TestEmbeddedAssetsZeroLeakScan(t *testing.T) {
