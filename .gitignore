@@ -1,0 +1,8 @@
+.env
+.env.*
+!.env.example
+/bin/
+/viewthen
+*.test
+coverage.out
+.DS_Store
