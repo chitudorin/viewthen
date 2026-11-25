@@ -1,7 +1,7 @@
 {
   "name": "ViewThen",
   "short_name": "ViewThen",
-  "description": "Relive your YouTube subscriptions chronologically from 2009 to 2016.",
+  "description": "Relive your YouTube subscriptions chronologically from 2009 through last year.",
   "start_url": "/subscriptions",
   "display": "standalone",
   "background_color": "#f1f1f1",

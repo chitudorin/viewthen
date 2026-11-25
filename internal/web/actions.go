@@ -3,6 +3,7 @@ package web
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -131,8 +132,9 @@ func (s *Server) handleUpdateYear(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "invalid JSON body")
 		return
 	}
-	if !timeproj.ValidYear(req.Year) {
-		writeJSONError(w, http.StatusBadRequest, "year must be between 2009 and 2016")
+	now := s.now()
+	if !timeproj.ValidYearAt(req.Year, now) {
+		writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("year must be between %d and %d", timeproj.MinYear, timeproj.MaxYearFor(now)))
 		return
 	}
 
@@ -167,9 +169,10 @@ func (s *Server) handleSettingsSave(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	now := s.now()
 	year, err := strconv.Atoi(strings.TrimSpace(r.PostFormValue("selected_year")))
-	if err != nil || !timeproj.ValidYear(year) {
-		http.Redirect(w, r, "/settings?error="+url.QueryEscape("Year must be between 2009 and 2016."), http.StatusSeeOther)
+	if err != nil || !timeproj.ValidYearAt(year, now) {
+		http.Redirect(w, r, "/settings?error="+url.QueryEscape(fmt.Sprintf("Year must be between %d and %d.", timeproj.MinYear, timeproj.MaxYearFor(now))), http.StatusSeeOther)
 		return
 	}
 

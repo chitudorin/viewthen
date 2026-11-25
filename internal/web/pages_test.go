@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -68,6 +69,7 @@ func TestPublicPagesAssetsAndEraValidation(t *testing.T) {
 		{"/", []string{"Relive YouTube from", "Sign in with Google", "Classic Science", "2013 Hero &lt;script&gt;alert(&#39;xss&#39;)&lt;/script&gt;", "Not affiliated with YouTube."}},
 		{"/era/2013", []string{"Trending in 2013", "vid2013_hero", "https://i.ytimg.com/vi/vid2013_hero/mqdefault.jpg"}},
 		{"/era/2012", []string{"Trending in 2012", "2012 Classic Video"}},
+		{"/era/2025", []string{"Trending in 2025"}},
 		{"/privacy", []string{"Privacy Policy", "https://policies.google.com/privacy", "https://www.youtube.com/t/terms"}},
 		{"/terms", []string{"Terms of Service", "AGPLv3", "https://www.youtube.com/t/terms"}},
 	} {
@@ -103,7 +105,7 @@ func TestPublicPagesAssetsAndEraValidation(t *testing.T) {
 		t.Fatalf("GET /era?year=2012 = (%d, %q), want (303, /era/2012)", eraRedirRec.Code, eraRedirRec.Header().Get("Location"))
 	}
 
-	for _, badPath := range []string{"/era/1999", "/era/2017", "/era/abc", "/era?year=1999"} {
+	for _, badPath := range []string{"/era/1999", "/era/" + strconv.Itoa(time.Now().UTC().Year()), "/era/abc", "/era?year=1999"} {
 		req := httptest.NewRequest(http.MethodGet, badPath, nil)
 		rec := httptest.NewRecorder()
 		srv.Handler().ServeHTTP(rec, req)

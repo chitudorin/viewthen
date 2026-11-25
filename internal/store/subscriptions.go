@@ -227,7 +227,7 @@ func (s *Store) BulkImportSubscriptions(ctx context.Context, userID int64, input
 	if priority != 1 && priority != 2 {
 		priority = 2
 	}
-	if targetYear < timeproj.MinYear || targetYear > timeproj.MaxYear {
+	if !timeproj.ValidYear(int(targetYear)) {
 		targetYear = timeproj.DefaultYear
 	}
 
@@ -409,7 +409,7 @@ func (s *Store) PreviewChannelEraStats(ctx context.Context, channelIDs []string)
 		WHERE channel_id = ANY($1::text[])
 		  AND published_year BETWEEN $2 AND $3
 		GROUP BY channel_id, published_year
-	`, uniqueIDs, timeproj.MinYear, timeproj.MaxYear)
+	`, uniqueIDs, timeproj.MinYear, timeproj.MaxYear())
 	if err != nil {
 		return nil, err
 	}
