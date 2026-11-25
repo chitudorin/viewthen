@@ -8,10 +8,10 @@ import (
 	"time"
 
 	"github.com/chitudorin/viewthen/internal/store"
+	"github.com/chitudorin/viewthen/internal/timeproj"
 )
 
 const prewarmSeedPriority int16 = 2
-const prewarmSeedTargetYear int16 = 2013
 
 // SeedChannel identifies a curated classic 2009–2016 public YouTube channel.
 type SeedChannel struct {
@@ -206,6 +206,7 @@ func (p *Prewarmer) Run(ctx context.Context, opts PrewarmOptions) (PrewarmResult
 	}
 
 	now := p.now().UTC()
+	targetYear := int16(timeproj.MaxYearFor(now))
 	for _, ytCh := range ytChannels {
 		existing, err := p.store.GetChannel(ctx, ytCh.ID)
 		if err != nil && !errors.Is(err, store.ErrNotFound) {
@@ -253,7 +254,7 @@ func (p *Prewarmer) Run(ctx context.Context, opts PrewarmOptions) (PrewarmResult
 		res.SeededCount++
 
 		if indexStatus == "pending" || indexStatus == "indexing" {
-			if _, err := p.store.EnqueueIndexJob(ctx, ytCh.ID, "backfill", prewarmSeedPriority, prewarmSeedTargetYear); err != nil {
+			if _, err := p.store.EnqueueIndexJob(ctx, ytCh.ID, "backfill", prewarmSeedPriority, targetYear); err != nil {
 				return res, err
 			}
 			res.EnqueuedCount++

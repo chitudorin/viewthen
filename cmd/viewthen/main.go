@@ -84,11 +84,12 @@ func runWorkerCmd(ctx context.Context, cfg config.Config, opts workerOptions, st
 	st := store.New(pool)
 	yt := youtube.NewClient(youtube.Config{APIKey: cfg.YouTubeAPIKey})
 	w := indexer.NewWorker(indexer.WorkerConfig{
-		Store:            st,
-		YouTube:          yt,
-		MaxBackfillPages: cfg.MaxBackfillPages,
-		MaxChannelVideos: cfg.MaxChannelVideos,
-		DailyQuotaLimit:  cfg.DailyQuotaLimit,
+		Store:              st,
+		YouTube:            yt,
+		MaxBackfillPages:   cfg.MaxBackfillPages,
+		MaxChannelVideos:   cfg.MaxChannelVideos,
+		DailyQuotaLimit:    cfg.DailyQuotaLimit,
+		StaggerSeedRefresh: true,
 	})
 	refresher := indexer.NewRefresher(indexer.RefreshConfig{
 		Store:           st,
