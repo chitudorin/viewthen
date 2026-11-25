@@ -533,3 +533,31 @@ func TestWorkerEarlyStopPre2009Cutoff(t *testing.T) {
 		t.Fatalf("UC_OLD = (%+v, %v)", ch, err)
 	}
 }
+
+func TestWorkerStaggerSeedRefresh(t *testing.T) {
+	now := time.Date(2026, time.November, 25, 8, 0, 0, 0, time.UTC)
+	w := NewWorker(WorkerConfig{
+		StaggerSeedRefresh: true,
+		Now:                func() time.Time { return now },
+	})
+
+	// Non-seed channels always receive exact nowUTC.
+	userGot := w.initialRefreshedAt("UC_USER_12345678901234", store.Channel{ID: "UC_USER_12345678901234", IsCuratedSeed: false}, now)
+	if !userGot.Equal(now) {
+		t.Fatalf("non-seed refreshedAt = %v, want %v", userGot, now)
+	}
+
+	// Curated seed on initial backfill gets staggered into [now - 24d, now].
+	offsets := make(map[int]bool)
+	for _, ch := range CuratedSeeds() {
+		got := w.initialRefreshedAt(ch.ID, store.Channel{ID: ch.ID, IsCuratedSeed: true, LastIndexedAt: nil}, now)
+		diffDays := int(now.Sub(got) / (24 * time.Hour))
+		if diffDays < 0 || diffDays >= seedStaggerBucketDays {
+			t.Fatalf("seed %s staggered diffDays = %d, want [0, %d)", ch.ID, diffDays, seedStaggerBucketDays)
+		}
+		offsets[diffDays] = true
+	}
+	if len(offsets) < 10 {
+		t.Fatalf("expected wide staggered spread across 25 buckets, got only %d distinct days", len(offsets))
+	}
+}

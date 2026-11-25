@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"log/slog"
 	"net/http"
 	"time"
 
 	"github.com/chitudorin/viewthen/internal/store"
+	"github.com/chitudorin/viewthen/internal/timeproj"
 	"github.com/chitudorin/viewthen/internal/youtube"
 )
 
@@ -20,7 +22,7 @@ const (
 	defaultMaxJobAttempts   = 5
 	defaultRetryDelay       = 5 * time.Minute
 	minArchiveYear          = 2009
-	maxArchiveYear          = 2016
+	seedStaggerBucketDays   = 25
 )
 
 // YouTubeClient defines the official YouTube Data API v3 operations used by the indexer.
@@ -53,10 +55,11 @@ type WorkerConfig struct {
 	MaxChannelVideos int
 	DailyQuotaLimit  int
 	StaleJobTimeout  time.Duration
-	MaxJobAttempts   int
-	RetryDelay       time.Duration
-	Now              func() time.Time
-	Logger           *slog.Logger
+	MaxJobAttempts     int
+	RetryDelay         time.Duration
+	StaggerSeedRefresh bool
+	Now                func() time.Time
+	Logger             *slog.Logger
 }
 
 // Worker claims and processes channel backfill jobs with atomic quota accounting.
@@ -179,6 +182,8 @@ func (w *Worker) processJob(ctx context.Context, job store.IndexJob) error {
 		return err
 	}
 
+	refreshedAt := w.initialRefreshedAt(job.ChannelID, existing, now)
+
 	var pubPtr *time.Time
 	if !ytCh.PublishedAt.IsZero() {
 		t := ytCh.PublishedAt.UTC()
@@ -205,7 +210,7 @@ func (w *Worker) processJob(ctx context.Context, job store.IndexJob) error {
 		NextPageToken:       job.NextPageToken,
 		PagesFetched:        job.PagesFetched,
 		LastIndexedAt:       existing.LastIndexedAt,
-		MetadataRefreshedAt: &now,
+		MetadataRefreshedAt: &refreshedAt,
 		LastError:           "",
 	}
 	if _, err := w.store.UpsertChannel(ctx, chToSave); err != nil {
@@ -216,7 +221,7 @@ func (w *Worker) processJob(ctx context.Context, job store.IndexJob) error {
 	// Post-era skip: 0 playlistItems calls.
 	if !ytCh.PublishedAt.IsZero() {
 		pubYear := ytCh.PublishedAt.UTC().Year()
-		if pubYear > int(job.TargetYear) || pubYear > maxArchiveYear {
+		if pubYear > int(job.TargetYear) || pubYear > timeproj.MaxYearFor(now) {
 			if err := w.store.UpdateChannelIndexProgress(ctx, job.ChannelID, "skipped_post_era", "", 0, nil, ""); err != nil {
 				return err
 			}
@@ -296,7 +301,7 @@ func (w *Worker) processJob(ctx context.Context, job store.IndexJob) error {
 				return err
 			}
 
-			refreshedAt := w.now().UTC()
+			videoRefreshedAt := w.initialRefreshedAt(job.ChannelID, existing, w.now().UTC())
 			storeVideos := make([]store.Video, 0, len(ytVideos))
 			for _, v := range ytVideos {
 				// Always preserve contentDetails.videoPublishedAt from playlistItems.list.
@@ -323,7 +328,7 @@ func (w *Worker) processJob(ctx context.Context, job store.IndexJob) error {
 					Definition:          v.Definition,
 					HasCaptions:         v.HasCaptions,
 					ViewCount:           v.ViewCount,
-					MetadataRefreshedAt: refreshedAt,
+					MetadataRefreshedAt: videoRefreshedAt,
 				})
 			}
 
@@ -382,4 +387,18 @@ func isYouTubeQuotaError(err error) bool {
 		return false
 	}
 	return apiErr.Reason == "quotaExceeded" || apiErr.Reason == "dailyLimitExceeded"
+}
+
+func (w *Worker) initialRefreshedAt(channelID string, existing store.Channel, now time.Time) time.Time {
+	nowUTC := now.UTC()
+	if !w.cfg.StaggerSeedRefresh || !existing.IsCuratedSeed || existing.LastIndexedAt != nil {
+		return nowUTC
+	}
+	return nowUTC.Add(-time.Duration(seedStaggerOffsetDays(channelID)) * 24 * time.Hour)
+}
+
+func seedStaggerOffsetDays(channelID string) int {
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(channelID))
+	return int(h.Sum32() % seedStaggerBucketDays)
 }
