@@ -4,6 +4,8 @@ import (
 	"context"
 	"testing"
 	"time"
+
+	"github.com/chitudorin/viewthen/internal/timeproj"
 )
 
 func TestListPublicTrendingVideosAndSeedChannels(t *testing.T) {
@@ -36,29 +38,35 @@ func TestListPublicTrendingVideosAndSeedChannels(t *testing.T) {
 		t.Fatalf("seeds = %+v, want [ch2, ch1]", seeds)
 	}
 
+	// Projected reference date: Nov 25, 2013.
 	if err := st.UpsertVideos(ctx, []Video{
-		{ID: "vid_views", ChannelID: ch1.ID, Title: "High Views", PublishedAt: time.Date(2013, 6, 1, 12, 0, 0, 0, time.UTC), ViewCount: 9000000, DurationSeconds: 185},
-		{ID: "vid_pick", ChannelID: ch2.ID, Title: "Curated Pick", PublishedAt: time.Date(2013, 6, 2, 12, 0, 0, 0, time.UTC), ViewCount: 1000, IsTrendingPick: true, DurationSeconds: 240},
-		{ID: "vid_2012", ChannelID: ch1.ID, Title: "Old 2012", PublishedAt: time.Date(2012, 6, 1, 12, 0, 0, 0, time.UTC), ViewCount: 9999999},
+		{ID: "vid_dec_high", ChannelID: ch1.ID, Title: "Future Dec High Views", PublishedAt: time.Date(2013, 12, 10, 12, 0, 0, 0, time.UTC), ViewCount: 99000000, DurationSeconds: 180},
+		{ID: "vid_earlier", ChannelID: ch1.ID, Title: "June Classic", PublishedAt: time.Date(2013, 6, 1, 12, 0, 0, 0, time.UTC), ViewCount: 9000000, DurationSeconds: 185},
+		{ID: "vid_week", ChannelID: ch2.ID, Title: "Same Week Upload", PublishedAt: time.Date(2013, 11, 22, 12, 0, 0, 0, time.UTC), ViewCount: 50000, DurationSeconds: 200},
+		{ID: "vid_day_ch1_b", ChannelID: ch1.ID, Title: "Exact Day Second", PublishedAt: time.Date(2013, 11, 25, 10, 0, 0, 0, time.UTC), ViewCount: 2000, DurationSeconds: 120},
+		{ID: "vid_day_ch2", ChannelID: ch2.ID, Title: "Exact Day Pick", PublishedAt: time.Date(2013, 11, 25, 14, 0, 0, 0, time.UTC), ViewCount: 1000, IsTrendingPick: true, DurationSeconds: 240},
+		{ID: "vid_day_ch1_a", ChannelID: ch1.ID, Title: "Exact Day First", PublishedAt: time.Date(2013, 11, 25, 16, 0, 0, 0, time.UTC), ViewCount: 50000, DurationSeconds: 190},
+		{ID: "vid_2012", ChannelID: ch1.ID, Title: "Old 2012", PublishedAt: time.Date(2012, 11, 25, 12, 0, 0, 0, time.UTC), ViewCount: 9999999},
 	}); err != nil {
 		t.Fatalf("UpsertVideos: %v", err)
 	}
 
-	trending, err := st.ListPublicTrendingVideos(ctx, 2013, 10)
+	projected := timeproj.ProjectDate(time.Date(2026, 11, 25, 10, 0, 0, 0, time.UTC), time.UTC, 2013)
+	trending, err := st.ListPublicTrendingVideos(ctx, projected, 10)
 	if err != nil {
 		t.Fatalf("ListPublicTrendingVideos: %v", err)
 	}
-	if len(trending) != 2 {
-		t.Fatalf("len(trending) = %d, want 2", len(trending))
+	wantOrder := []string{"vid_day_ch2", "vid_day_ch1_a", "vid_day_ch1_b", "vid_week", "vid_earlier", "vid_dec_high"}
+	if len(trending) != len(wantOrder) {
+		t.Fatalf("len(trending) = %d, want %d (%+v)", len(trending), len(wantOrder), trending)
 	}
-	if trending[0].ID != "vid_pick" || trending[0].ChannelTitle != "Seed Two" {
-		t.Fatalf("trending[0] = %+v, want vid_pick from Seed Two", trending[0])
-	}
-	if trending[1].ID != "vid_views" || trending[1].DurationSeconds != 185 {
-		t.Fatalf("trending[1] = %+v, want vid_views", trending[1])
+	for i, wantID := range wantOrder {
+		if trending[i].ID != wantID {
+			t.Errorf("trending[%d].ID = %q, want %q", i, trending[i].ID, wantID)
+		}
 	}
 
-	if _, err := st.ListPublicTrendingVideos(ctx, 1999, 10); err == nil {
+	if _, err := st.ListPublicTrendingVideos(ctx, timeproj.ProjectedDate{Year: 1999, Month: 11, Day: 25}, 10); err == nil {
 		t.Fatal("expected error for invalid year 1999")
 	}
 }

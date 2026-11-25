@@ -42,7 +42,7 @@
     <div class="feed-shelf featured-shelf">
       <div class="shelf-header">
         <div class="shelf-header-left">
-          <h1 class="shelf-title">Trending in {{.Year}}</h1>
+          <h1 class="shelf-title">Trending in {{.Year}} &mdash; {{.ProjectedDateLabel}}</h1>
         </div>
         <a href="/?view=home" class="shelf-more-link">All years</a>
       </div>
@@ -71,7 +71,7 @@
               </a>
             </div>
             <a class="yt-title-link" href="https://www.youtube.com/watch?v={{.ID}}" target="_blank" rel="noopener">{{.Title}}</a>
-            <div class="yt-meta-line">{{.ChannelTitle}}{{if .ViewCountText}} &middot; {{.ViewCountText}}{{end}}</div>
+            <div class="yt-meta-line">{{.ChannelTitle}}{{if .ViewCountText}} &middot; {{.ViewCountText}}{{end}}{{if .PublishedText}} &middot; {{.PublishedText}}{{end}}</div>
           </article>
           {{end}}
         </div>
