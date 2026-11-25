@@ -18,7 +18,7 @@ import (
 
 // FeedStore defines the store queries required by SSR pages and interactive endpoints.
 type FeedStore interface {
-	ListPublicTrendingVideos(ctx context.Context, year int, limit int) ([]store.FeedVideo, error)
+	ListPublicTrendingVideos(ctx context.Context, projected timeproj.ProjectedDate, limit int) ([]store.FeedVideo, error)
 	ListPopularSeedChannels(ctx context.Context, limit int) ([]store.Channel, error)
 	ListUserFeedVideos(ctx context.Context, q store.FeedQuery) ([]store.FeedVideo, error)
 	CountUserWatchLater(ctx context.Context, userID int64) (int, error)
@@ -120,20 +120,22 @@ type discoveryCardView struct {
 
 type landingData struct {
 	pageView
-	SelectedYear    int
-	HeroMain        *videoCardView
-	HeroSide        []videoCardView
-	CarouselVideos  []videoCardView
-	PopularChannels []popularChannelView
+	SelectedYear       int
+	ProjectedDateLabel string
+	HeroMain           *videoCardView
+	HeroSide           []videoCardView
+	CarouselVideos     []videoCardView
+	PopularChannels    []popularChannelView
 }
 
 type eraData struct {
 	pageView
-	Year            int
-	HeroMain        *videoCardView
-	HeroSide        []videoCardView
-	MoreVideos      []videoCardView
-	PopularChannels []popularChannelView
+	Year               int
+	ProjectedDateLabel string
+	HeroMain           *videoCardView
+	HeroSide           []videoCardView
+	MoreVideos         []videoCardView
+	PopularChannels    []popularChannelView
 }
 
 type subscriptionsData struct {
@@ -247,13 +249,20 @@ func (s *Server) handleLanding(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	pv := s.basePageView(r, "landing", "ViewThen — Relive YouTube from a past year")
+	loc := time.UTC
+	if pv.IsAuthenticated && pv.User.Timezone != "" {
+		loc = timeproj.ParseLocation(pv.User.Timezone)
+	}
+	projected := timeproj.ProjectDate(s.now(), loc, year)
+
 	var heroMain *videoCardView
 	var heroSide []videoCardView
 	var carousel []videoCardView
 	var popular []popularChannelView
 
 	if s.feedStore != nil {
-		videos, err := s.feedStore.ListPublicTrendingVideos(r.Context(), year, 16)
+		videos, err := s.feedStore.ListPublicTrendingVideos(r.Context(), projected, 16)
 		if err != nil {
 			http.Error(w, "failed to load trending videos", http.StatusInternalServerError)
 			return
@@ -282,14 +291,14 @@ func (s *Server) handleLanding(w http.ResponseWriter, r *http.Request) {
 		popular = toPopularChannels(seeds)
 	}
 
-	pv := s.basePageView(r, "landing", "ViewThen — Relive YouTube from a past year")
 	data := landingData{
-		pageView:        pv,
-		SelectedYear:    year,
-		HeroMain:        heroMain,
-		HeroSide:        heroSide,
-		CarouselVideos:  carousel,
-		PopularChannels: popular,
+		pageView:           pv,
+		SelectedYear:       year,
+		ProjectedDateLabel: projected.DateLabel,
+		HeroMain:           heroMain,
+		HeroSide:           heroSide,
+		CarouselVideos:     carousel,
+		PopularChannels:    popular,
 	}
 	s.renderPage(w, "landing.html", data, pv.IsAuthenticated)
 }
@@ -315,13 +324,20 @@ func (s *Server) handleEraPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	pv := s.basePageView(r, "era", fmt.Sprintf("Trending in %d — ViewThen", y))
+	loc := time.UTC
+	if pv.IsAuthenticated && pv.User.Timezone != "" {
+		loc = timeproj.ParseLocation(pv.User.Timezone)
+	}
+	projected := timeproj.ProjectDate(s.now(), loc, y)
+
 	var heroMain *videoCardView
 	var heroSide []videoCardView
 	var moreVideos []videoCardView
 	var popular []popularChannelView
 
 	if s.feedStore != nil {
-		videos, err := s.feedStore.ListPublicTrendingVideos(r.Context(), y, 21)
+		videos, err := s.feedStore.ListPublicTrendingVideos(r.Context(), projected, 21)
 		if err != nil {
 			http.Error(w, "failed to load era videos", http.StatusInternalServerError)
 			return
@@ -350,14 +366,14 @@ func (s *Server) handleEraPage(w http.ResponseWriter, r *http.Request) {
 		popular = toPopularChannels(seeds)
 	}
 
-	pv := s.basePageView(r, "era", fmt.Sprintf("Trending in %d — ViewThen", y))
 	data := eraData{
-		pageView:        pv,
-		Year:            y,
-		HeroMain:        heroMain,
-		HeroSide:        heroSide,
-		MoreVideos:      moreVideos,
-		PopularChannels: popular,
+		pageView:           pv,
+		Year:               y,
+		ProjectedDateLabel: projected.DateLabel,
+		HeroMain:           heroMain,
+		HeroSide:           heroSide,
+		MoreVideos:         moreVideos,
+		PopularChannels:    popular,
 	}
 	s.renderPage(w, "era.html", data, pv.IsAuthenticated)
 }

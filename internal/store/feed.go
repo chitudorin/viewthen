@@ -43,38 +43,96 @@ type FeedQuery struct {
 	Limit       int
 }
 
-// ListPublicTrendingVideos returns public videos for the given era year ordered by
-// curated trending pick, view count, and publish timestamp.
-func (s *Store) ListPublicTrendingVideos(ctx context.Context, year int, limit int) ([]FeedVideo, error) {
-	if year < timeproj.MinYear || year > timeproj.MaxYear {
-		return nil, fmt.Errorf("list public trending videos: invalid year %d", year)
+// ListPublicTrendingVideos returns public videos for projected's year, prioritizing
+// uploads on the exact projected calendar date, then the 7-day rolling window ending
+// on that date, then earlier uploads from that year (promoting channel diversity).
+func (s *Store) ListPublicTrendingVideos(ctx context.Context, projected timeproj.ProjectedDate, limit int) ([]FeedVideo, error) {
+	if projected.Year < timeproj.MinYear || projected.Year > timeproj.MaxYear {
+		return nil, fmt.Errorf("list public trending videos: invalid year %d", projected.Year)
+	}
+	if projected.Month < time.January || projected.Month > time.December || projected.Day < 1 || projected.Day > 31 {
+		return nil, fmt.Errorf("list public trending videos: invalid projected date (%d-%d-%d)", projected.Year, projected.Month, projected.Day)
 	}
 	if limit <= 0 {
 		limit = 16
 	}
 
+	localBase := projected.LocalDate
+	if localBase.IsZero() {
+		localBase = time.Date(projected.Year, projected.Month, projected.Day, 0, 0, 0, 0, time.UTC)
+	}
+	weekStart := localBase.AddDate(0, 0, -6).UTC()
+	weekEnd := projected.EndUTC.UTC()
+	if weekEnd.IsZero() {
+		weekEnd = time.Date(projected.Year, projected.Month, projected.Day, 23, 59, 59, 999999999, time.UTC)
+	}
+
 	rows, err := s.pool.Query(ctx, `
+		WITH ranked AS (
+			SELECT
+				v.id,
+				v.channel_id,
+				c.title AS channel_title,
+				c.thumbnail_url AS channel_thumbnail_url,
+				v.title,
+				v.published_at,
+				v.published_year,
+				v.published_month,
+				v.published_day,
+				v.duration_seconds,
+				v.definition,
+				v.has_captions,
+				v.view_count,
+				v.is_trending_pick,
+				CASE
+					WHEN v.published_month = $2 AND v.published_day = $3 THEN 0
+					WHEN v.published_at >= $4 AND v.published_at <= $5 THEN 1
+					WHEN v.published_at < $4 THEN 2
+					ELSE 3
+				END AS window_tier,
+				ROW_NUMBER() OVER (
+					PARTITION BY v.channel_id
+					ORDER BY
+						CASE
+							WHEN v.published_month = $2 AND v.published_day = $3 THEN 0
+							WHEN v.published_at >= $4 AND v.published_at <= $5 THEN 1
+							WHEN v.published_at < $4 THEN 2
+							ELSE 3
+						END ASC,
+						v.is_trending_pick DESC,
+						v.view_count DESC,
+						v.published_at DESC,
+						v.id ASC
+				) AS chan_rank
+			FROM videos v
+			JOIN channels c ON c.id = v.channel_id
+			WHERE v.published_year = $1
+		)
 		SELECT
-			v.id,
-			v.channel_id,
-			c.title,
-			c.thumbnail_url,
-			v.title,
-			v.published_at,
-			v.published_year,
-			v.published_month,
-			v.published_day,
-			v.duration_seconds,
-			v.definition,
-			v.has_captions,
-			v.view_count,
-			v.is_trending_pick
-		FROM videos v
-		JOIN channels c ON c.id = v.channel_id
-		WHERE v.published_year = $1
-		ORDER BY v.is_trending_pick DESC, v.view_count DESC, v.published_at DESC, v.id ASC
-		LIMIT $2
-	`, int16(year), limit)
+			id,
+			channel_id,
+			channel_title,
+			channel_thumbnail_url,
+			title,
+			published_at,
+			published_year,
+			published_month,
+			published_day,
+			duration_seconds,
+			definition,
+			has_captions,
+			view_count,
+			is_trending_pick
+		FROM ranked
+		ORDER BY
+			window_tier ASC,
+			CASE WHEN chan_rank = 1 THEN 0 ELSE 1 END ASC,
+			is_trending_pick DESC,
+			view_count DESC,
+			published_at DESC,
+			id ASC
+		LIMIT $6
+	`, int16(projected.Year), int16(projected.Month), int16(projected.Day), weekStart, weekEnd, limit)
 	if err != nil {
 		return nil, err
 	}
