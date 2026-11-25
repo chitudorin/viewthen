@@ -73,11 +73,11 @@ func TestOpenAndMigrateIdempotent(t *testing.T) {
 	}
 
 	var appliedCount int
-	if err := pool.QueryRow(ctx, "SELECT COUNT(*) FROM schema_migrations WHERE version = '0001_initial_schema.sql'").Scan(&appliedCount); err != nil {
+	if err := pool.QueryRow(ctx, "SELECT COUNT(*) FROM schema_migrations WHERE version IN ('0001_initial_schema.sql', '0002_dynamic_year_range.sql')").Scan(&appliedCount); err != nil {
 		t.Fatalf("query schema_migrations: %v", err)
 	}
-	if appliedCount != 1 {
-		t.Fatalf("appliedCount = %d, want 1", appliedCount)
+	if appliedCount != 2 {
+		t.Fatalf("appliedCount = %d, want 2", appliedCount)
 	}
 
 	expectedTables := []string{
@@ -144,9 +144,15 @@ func TestOpenAndMigrateIdempotent(t *testing.T) {
 	// Verify key constraints are enforced.
 	if _, err := pool.Exec(ctx, `
 		INSERT INTO users (email, rss_token, selected_year)
-		VALUES ('badyear@example.com', 'tok-bad-year', 2017)
+		VALUES ('badyear@example.com', 'tok-bad-year', 2008)
 	`); err == nil {
-		t.Error("expected CHECK constraint failure for selected_year=2017")
+		t.Error("expected CHECK constraint failure for selected_year=2008")
+	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO users (email, rss_token, selected_year)
+		VALUES ('y2025@example.com', 'tok-2025-year', 2025)
+	`); err != nil {
+		t.Errorf("expected selected_year=2025 to succeed after 0002 migration, got: %v", err)
 	}
 
 	if _, err := pool.Exec(ctx, `

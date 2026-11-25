@@ -6,27 +6,44 @@ import (
 )
 
 func TestYearValidationAndClamp(t *testing.T) {
-	if MinYear != 2009 || MaxYear != 2016 || DefaultYear != 2013 {
-		t.Fatalf("unexpected year constants: Min=%d Max=%d Default=%d", MinYear, MaxYear, DefaultYear)
+	if MinYear != 2009 || DefaultYear != 2013 {
+		t.Fatalf("unexpected year constants: Min=%d Default=%d", MinYear, DefaultYear)
 	}
 
-	for y := 2009; y <= 2016; y++ {
-		if !ValidYear(y) {
-			t.Errorf("ValidYear(%d) = false, want true", y)
+	now2026 := time.Date(2026, time.November, 25, 8, 0, 0, 0, time.UTC)
+	if got := MaxYearFor(now2026); got != 2025 {
+		t.Fatalf("MaxYearFor(2026) = %d, want 2025", got)
+	}
+	now2027 := time.Date(2027, time.January, 1, 0, 0, 0, 0, time.UTC)
+	if got := MaxYearFor(now2027); got != 2026 {
+		t.Fatalf("MaxYearFor(2027) = %d, want 2026", got)
+	}
+
+	years := SupportedYears(now2026)
+	if len(years) != 17 || years[0] != 2009 || years[len(years)-1] != 2025 {
+		t.Fatalf("SupportedYears(2026) = %v, want 2009..2025", years)
+	}
+
+	for y := 2009; y <= 2025; y++ {
+		if !ValidYearAt(y, now2026) {
+			t.Errorf("ValidYearAt(%d, 2026) = false, want true", y)
 		}
-		if ClampYear(y) != y {
-			t.Errorf("ClampYear(%d) = %d, want %d", y, ClampYear(y), y)
+		if ClampYearAt(y, now2026) != y {
+			t.Errorf("ClampYearAt(%d, 2026) = %d, want %d", y, ClampYearAt(y, now2026), y)
 		}
 	}
 
-	if ValidYear(2008) || ValidYear(2017) || ValidYear(0) {
-		t.Fatal("ValidYear accepted out-of-range year")
+	if ValidYearAt(2008, now2026) || ValidYearAt(2026, now2026) || ValidYearAt(0, now2026) {
+		t.Fatal("ValidYearAt accepted out-of-range year")
 	}
-	if ClampYear(2005) != 2009 {
-		t.Fatalf("ClampYear(2005) = %d, want 2009", ClampYear(2005))
+	if ClampYearAt(2005, now2026) != 2009 {
+		t.Fatalf("ClampYearAt(2005) = %d, want 2009", ClampYearAt(2005, now2026))
 	}
-	if ClampYear(2026) != 2016 {
-		t.Fatalf("ClampYear(2026) = %d, want 2016", ClampYear(2026))
+	if ClampYearAt(2030, now2026) != 2025 {
+		t.Fatalf("ClampYearAt(2030) = %d, want 2025", ClampYearAt(2030, now2026))
+	}
+	if MaxYear() < 2016 || !ValidYear(2024) {
+		t.Fatalf("expected runtime MaxYear >= 2016 and ValidYear(2024)=true")
 	}
 }
 

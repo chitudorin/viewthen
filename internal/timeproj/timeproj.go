@@ -1,5 +1,5 @@
-// Package timeproj projects real-world calendar dates onto the 2009-2016 YouTube era
-// and computes rolling 7-day feed windows and chronological day buckets.
+// Package timeproj projects real-world calendar dates onto past YouTube era years
+// (2009 through currentYear-1) and computes rolling 7-day feed windows and chronological day buckets.
 package timeproj
 
 import (
@@ -10,8 +10,6 @@ import (
 const (
 	// MinYear is the earliest supported ViewThen target year.
 	MinYear = 2009
-	// MaxYear is the latest supported ViewThen target year.
-	MaxYear = 2016
 	// DefaultYear is the default target year for new users and zero-value fallbacks.
 	DefaultYear = 2013
 )
@@ -34,20 +32,59 @@ type Bucket struct {
 	Label string
 }
 
-// ValidYear reports whether year is within [MinYear, MaxYear].
-func ValidYear(year int) bool {
-	return year >= MinYear && year <= MaxYear
+// MaxYearFor returns the latest supported target year for now (now.UTC().Year() - 1,
+// floored at MinYear).
+func MaxYearFor(now time.Time) int {
+	if now.IsZero() {
+		now = time.Now()
+	}
+	max := now.UTC().Year() - 1
+	if max < MinYear {
+		return MinYear
+	}
+	return max
 }
 
-// ClampYear clamps year into [MinYear, MaxYear].
-func ClampYear(year int) int {
+// MaxYear returns the latest supported target year for the current wall clock.
+func MaxYear() int {
+	return MaxYearFor(time.Now())
+}
+
+// SupportedYears returns all supported replay years from MinYear through MaxYearFor(now).
+func SupportedYears(now time.Time) []int {
+	maxYear := MaxYearFor(now)
+	years := make([]int, 0, maxYear-MinYear+1)
+	for y := MinYear; y <= maxYear; y++ {
+		years = append(years, y)
+	}
+	return years
+}
+
+// ValidYearAt reports whether year is within [MinYear, MaxYearFor(now)].
+func ValidYearAt(year int, now time.Time) bool {
+	return year >= MinYear && year <= MaxYearFor(now)
+}
+
+// ValidYear reports whether year is within [MinYear, MaxYear()].
+func ValidYear(year int) bool {
+	return ValidYearAt(year, time.Now())
+}
+
+// ClampYearAt clamps year into [MinYear, MaxYearFor(now)].
+func ClampYearAt(year int, now time.Time) int {
 	if year < MinYear {
 		return MinYear
 	}
-	if year > MaxYear {
-		return MaxYear
+	maxYear := MaxYearFor(now)
+	if year > maxYear {
+		return maxYear
 	}
 	return year
+}
+
+// ClampYear clamps year into [MinYear, MaxYear()].
+func ClampYear(year int) int {
+	return ClampYearAt(year, time.Now())
 }
 
 // ParseLocation parses an IANA timezone name, falling back to time.UTC if empty or invalid.
@@ -76,7 +113,7 @@ func ProjectDate(now time.Time, loc *time.Location, targetYear int) ProjectedDat
 	if targetYear == 0 {
 		targetYear = DefaultYear
 	} else {
-		targetYear = ClampYear(targetYear)
+		targetYear = ClampYearAt(targetYear, now)
 	}
 
 	localNow := now.In(loc)
