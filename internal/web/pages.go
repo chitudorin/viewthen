@@ -32,8 +32,6 @@ type FeedStore interface {
 	RotateRSSToken(ctx context.Context, userID int64) (string, error)
 }
 
-var allSupportedYears = []int{2009, 2010, 2011, 2012, 2013, 2014, 2015, 2016}
-
 var commonTimezones = []string{
 	"UTC",
 	"America/New_York",
@@ -182,7 +180,7 @@ func (s *Server) basePageView(r *http.Request, page, title string) pageView {
 		Page:       page,
 		CSRFToken:  auth.CSRFToken(r, s.sessionSecret),
 		SelfHosted: s.selfHosted,
-		Years:      allSupportedYears,
+		Years:      timeproj.SupportedYears(s.now()),
 	}
 
 	user, ok := auth.UserFromContext(r.Context())
@@ -244,7 +242,7 @@ func (s *Server) handleLanding(w http.ResponseWriter, r *http.Request) {
 
 	year := timeproj.DefaultYear
 	if rawYear := strings.TrimSpace(r.URL.Query().Get("year")); rawYear != "" {
-		if y, err := strconv.Atoi(rawYear); err == nil && timeproj.ValidYear(y) {
+		if y, err := strconv.Atoi(rawYear); err == nil && timeproj.ValidYearAt(y, s.now()) {
 			year = y
 		}
 	}
@@ -310,7 +308,7 @@ func (s *Server) handleEraQueryRedirect(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	y, err := strconv.Atoi(raw)
-	if err != nil || !timeproj.ValidYear(y) {
+	if err != nil || !timeproj.ValidYearAt(y, s.now()) {
 		http.NotFound(w, r)
 		return
 	}
@@ -319,7 +317,7 @@ func (s *Server) handleEraQueryRedirect(w http.ResponseWriter, r *http.Request) 
 
 func (s *Server) handleEraPage(w http.ResponseWriter, r *http.Request) {
 	y, err := strconv.Atoi(strings.TrimSpace(r.PathValue("year")))
-	if err != nil || !timeproj.ValidYear(y) {
+	if err != nil || !timeproj.ValidYearAt(y, s.now()) {
 		http.NotFound(w, r)
 		return
 	}

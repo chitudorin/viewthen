@@ -239,8 +239,9 @@ func (s *Service) PreviewImport(ctx context.Context, user store.User, r io.Reade
 		channels[i] = ch
 	}
 
-	yearStats := make([]YearStat, 0, timeproj.MaxYear-timeproj.MinYear+1)
-	for y := timeproj.MinYear; y <= timeproj.MaxYear; y++ {
+	maxYear := timeproj.MaxYear()
+	yearStats := make([]YearStat, 0, maxYear-timeproj.MinYear+1)
+	for y := timeproj.MinYear; y <= maxYear; y++ {
 		total := yearUploads[y]
 		weekly := math.Round((float64(total)/52.0)*10) / 10
 		yearStats = append(yearStats, YearStat{

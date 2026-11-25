@@ -47,7 +47,7 @@ type FeedQuery struct {
 // uploads on the exact projected calendar date, then the 7-day rolling window ending
 // on that date, then earlier uploads from that year (promoting channel diversity).
 func (s *Store) ListPublicTrendingVideos(ctx context.Context, projected timeproj.ProjectedDate, limit int) ([]FeedVideo, error) {
-	if projected.Year < timeproj.MinYear || projected.Year > timeproj.MaxYear {
+	if projected.Year < timeproj.MinYear || projected.Year > timeproj.MaxYear() {
 		return nil, fmt.Errorf("list public trending videos: invalid year %d", projected.Year)
 	}
 	if projected.Month < time.January || projected.Month > time.December || projected.Day < 1 || projected.Day > 31 {
@@ -363,10 +363,11 @@ func (s *Store) CountUserWatchLater(ctx context.Context, userID int64) (int, err
 	return count, err
 }
 
-// UpdateUserYear updates the user's selected replay year (2009..2016).
+// UpdateUserYear updates the user's selected replay year (2009 through currentYear-1).
 func (s *Store) UpdateUserYear(ctx context.Context, userID int64, year int16) (User, error) {
-	if year < timeproj.MinYear || year > timeproj.MaxYear {
-		return User{}, fmt.Errorf("update user year: year %d out of range [%d, %d]", year, timeproj.MinYear, timeproj.MaxYear)
+	maxYear := timeproj.MaxYear()
+	if int(year) < timeproj.MinYear || int(year) > maxYear {
+		return User{}, fmt.Errorf("update user year: year %d out of range [%d, %d]", year, timeproj.MinYear, maxYear)
 	}
 	row := s.pool.QueryRow(ctx, `
 		UPDATE users
