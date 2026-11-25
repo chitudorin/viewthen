@@ -12,8 +12,8 @@ import (
 
 func TestCuratedSeedsList(t *testing.T) {
 	seeds := CuratedSeeds()
-	if len(seeds) < 20 {
-		t.Fatalf("len(CuratedSeeds) = %d, want >= 20", len(seeds))
+	if len(seeds) != 50 {
+		t.Fatalf("len(CuratedSeeds) = %d, want 50", len(seeds))
 	}
 	seen := make(map[string]bool, len(seeds))
 	for _, s := range seeds {
