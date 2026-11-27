@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/chitudorin/viewthen/internal/timeproj"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -25,10 +26,21 @@ type User struct {
 	DigestEnabled  bool
 	DigestHour     int16
 	RSSToken       string
-	LastActiveAt   time.Time
-	DigestPausedAt *time.Time
-	CreatedAt      time.Time
-	UpdatedAt      time.Time
+	LastActiveAt     time.Time
+	DigestPausedAt   *time.Time
+	ReplayStartDate  *time.Time
+	ReplayAnchorDate *time.Time
+	CreatedAt        time.Time
+	UpdatedAt        time.Time
+}
+
+// ReplaySchedule returns the time projection schedule for u.
+func (u User) ReplaySchedule() timeproj.ReplaySchedule {
+	return timeproj.ReplaySchedule{
+		TargetYear: int(u.SelectedYear),
+		StartDate:  u.ReplayStartDate,
+		AnchorDate: u.ReplayAnchorDate,
+	}
 }
 
 // UpsertGoogleUserParams holds identity attributes for creating or updating a user.
@@ -41,11 +53,13 @@ type UpsertGoogleUserParams struct {
 
 // UpdateUserPreferencesParams holds user-editable feed and digest settings.
 type UpdateUserPreferencesParams struct {
-	UserID        int64
-	SelectedYear  int16
-	Timezone      string
-	DigestEnabled bool
-	DigestHour    int16
+	UserID           int64
+	SelectedYear     int16
+	Timezone         string
+	DigestEnabled    bool
+	DigestHour       int16
+	ReplayStartDate  *time.Time
+	ReplayAnchorDate *time.Time
 }
 
 const userSelectCols = `
@@ -62,6 +76,8 @@ const userSelectCols = `
 	rss_token,
 	last_active_at,
 	digest_paused_at,
+	replay_start_date,
+	replay_anchor_date,
 	created_at,
 	updated_at
 `
@@ -82,6 +98,8 @@ func scanUser(row pgx.Row) (User, error) {
 		&u.RSSToken,
 		&u.LastActiveAt,
 		&u.DigestPausedAt,
+		&u.ReplayStartDate,
+		&u.ReplayAnchorDate,
 		&u.CreatedAt,
 		&u.UpdatedAt,
 	)
@@ -185,8 +203,14 @@ func (s *Store) GetUserByRSSToken(ctx context.Context, token string) (User, erro
 	return scanUser(row)
 }
 
-// UpdateUserPreferences updates year, timezone, and digest preferences for a user.
+// UpdateUserPreferences updates year, timezone, digest, and optional replay schedule preferences for a user.
 func (s *Store) UpdateUserPreferences(ctx context.Context, p UpdateUserPreferencesParams) (User, error) {
+	startDate := normalizeCalendarDate(p.ReplayStartDate)
+	anchorDate := normalizeCalendarDate(p.ReplayAnchorDate)
+	if (startDate == nil) != (anchorDate == nil) {
+		return User{}, errors.New("update user preferences: replay_start_date and replay_anchor_date must both be set or both nil")
+	}
+
 	row := s.pool.QueryRow(ctx, `
 		UPDATE users
 		SET selected_year = $2,
@@ -194,12 +218,22 @@ func (s *Store) UpdateUserPreferences(ctx context.Context, p UpdateUserPreferenc
 			digest_enabled = $4,
 			digest_hour = $5,
 			digest_paused_at = CASE WHEN $4 THEN NULL ELSE digest_paused_at END,
+			replay_start_date = $6,
+			replay_anchor_date = $7,
 			updated_at = NOW()
 		WHERE id = $1
 		RETURNING `+userSelectCols,
-		p.UserID, p.SelectedYear, p.Timezone, p.DigestEnabled, p.DigestHour,
+		p.UserID, p.SelectedYear, p.Timezone, p.DigestEnabled, p.DigestHour, startDate, anchorDate,
 	)
 	return scanUser(row)
+}
+
+func normalizeCalendarDate(t *time.Time) *time.Time {
+	if t == nil {
+		return nil
+	}
+	d := time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, time.UTC)
+	return &d
 }
 
 // UpdateUserPlan updates the subscription plan ('free' or 'pro') for a user.

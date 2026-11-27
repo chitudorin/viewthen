@@ -1626,6 +1626,28 @@ body.guide-open #guide {
   color: #333333;
 }
 
+.vt-radio-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.vt-inline-fields {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.vt-inline-fields .vt-form-control {
+  flex: 1;
+}
+
+.vt-inline-fields.is-disabled {
+  opacity: 0.55;
+}
+
 .vt-notice {
   padding: 8px 12px;
   margin-bottom: 12px;

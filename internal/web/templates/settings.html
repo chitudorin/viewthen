@@ -49,6 +49,33 @@
       </div>
 
       <div class="vt-form-row">
+        <label class="vt-form-label">Replay Start Date</label>
+        <div class="vt-radio-group">
+          <label class="vt-form-check">
+            <input type="radio" name="replay_date_mode" value="realtime"{{if eq .ReplayDateMode "realtime"}} checked{{end}} />
+            <span>Follow today&rsquo;s month &amp; day</span>
+          </label>
+          <label class="vt-form-check">
+            <input type="radio" name="replay_date_mode" value="custom"{{if eq .ReplayDateMode "custom"}} checked{{end}} />
+            <span>Start from a custom month &amp; day</span>
+          </label>
+        </div>
+        <div id="settings-custom-date-fields" class="vt-inline-fields{{if ne .ReplayDateMode "custom"}} is-disabled{{end}}">
+          <select id="settings-start-month" name="replay_start_month" class="vt-form-control" aria-label="Start month"{{if ne .ReplayDateMode "custom"}} disabled{{end}}>
+            {{range .Months}}
+            <option value="{{.Number}}"{{if eq .Number $.ReplayStartMonth}} selected{{end}}>{{.Name}}</option>
+            {{end}}
+          </select>
+          <select id="settings-start-day" name="replay_start_day" class="vt-form-control" aria-label="Start day"{{if ne .ReplayDateMode "custom"}} disabled{{end}}>
+            {{range .Days}}
+            <option value="{{.}}"{{if eq . $.ReplayStartDay}} selected{{end}}>{{.}}</option>
+            {{end}}
+          </select>
+        </div>
+        <p class="side-sub-note" style="margin:4px 0 0;">Currently replaying <strong>{{.ProjectedDateLabel}}</strong>{{if eq .ReplayDateMode "custom"}} &mdash; advances 1 day each day from {{.ReplayStartLabel}}{{end}}.</p>
+      </div>
+
+      <div class="vt-form-row">
         <label class="vt-form-label" for="settings-tz">Timezone</label>
         <select id="settings-tz" name="timezone" class="vt-form-control">
           {{range .Timezones}}
@@ -93,6 +120,7 @@
 
   <div class="vt-page-section">
     <h2>Private RSS Feed</h2>
+    {{if .CanUseRSS}}
     <div class="rss-copy-row" style="max-width:520px;">
       <input type="text" class="rss-input" id="settings-rss-input" readonly value="{{.RSSURL}}" aria-label="Private RSS URL" />
       <button type="button" class="yt-btn yt-btn-default yt-btn-sm" id="settings-copy-rss-btn" style="border-radius:0 2px 2px 0;">Copy</button>
@@ -102,6 +130,9 @@
       <button type="submit" class="yt-btn yt-btn-default yt-btn-sm" id="settings-rotate-rss-btn">Rotate private URL</button>
     </form>
     <p class="side-sub-note" style="margin:6px 0 0;">Rotating generates a new private feed URL and immediately invalidates the old one.</p>
+    {{else}}
+    <p class="side-sub-note" style="margin:2px 0;">Private RSS feed is a Pro feature ($24/year, up to 500 channels).</p>
+    {{end}}
   </div>
 
   <div class="vt-page-section">

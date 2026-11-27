@@ -53,6 +53,8 @@ func (s *Store) GetSessionUser(ctx context.Context, sessionID string) (User, err
 			u.rss_token,
 			u.last_active_at,
 			u.digest_paused_at,
+			u.replay_start_date,
+			u.replay_anchor_date,
 			u.created_at,
 			u.updated_at
 		FROM sessions s

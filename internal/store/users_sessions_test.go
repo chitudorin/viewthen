@@ -42,6 +42,61 @@ func TestUsersRepository(t *testing.T) {
 	if updatedPref.SelectedYear != 2011 || updatedPref.Timezone != "America/New_York" || !updatedPref.DigestEnabled || updatedPref.DigestHour != 9 {
 		t.Fatalf("unexpected updated preferences: %+v", updatedPref)
 	}
+	if updatedPref.ReplayStartDate != nil || updatedPref.ReplayAnchorDate != nil {
+		t.Fatalf("expected nil replay start/anchor dates, got %v / %v", updatedPref.ReplayStartDate, updatedPref.ReplayAnchorDate)
+	}
+
+	// Custom replay start date + anchor round-trips and clears cleanly.
+	startDate := time.Date(2011, time.June, 15, 0, 0, 0, 0, time.UTC)
+	anchorDate := time.Date(2026, time.November, 27, 0, 0, 0, 0, time.UTC)
+	withCustomDate, err := s.UpdateUserPreferences(ctx, UpdateUserPreferencesParams{
+		UserID:           created.ID,
+		SelectedYear:     2011,
+		Timezone:         "America/New_York",
+		DigestEnabled:    true,
+		DigestHour:       9,
+		ReplayStartDate:  &startDate,
+		ReplayAnchorDate: &anchorDate,
+	})
+	if err != nil {
+		t.Fatalf("UpdateUserPreferences custom date failed: %v", err)
+	}
+	if withCustomDate.ReplayStartDate == nil || !withCustomDate.ReplayStartDate.Equal(startDate) {
+		t.Fatalf("ReplayStartDate = %v, want %v", withCustomDate.ReplayStartDate, startDate)
+	}
+	if withCustomDate.ReplayAnchorDate == nil || !withCustomDate.ReplayAnchorDate.Equal(anchorDate) {
+		t.Fatalf("ReplayAnchorDate = %v, want %v", withCustomDate.ReplayAnchorDate, anchorDate)
+	}
+
+	// Half-null custom date pair is rejected by store and DB check constraint.
+	if _, err := s.UpdateUserPreferences(ctx, UpdateUserPreferencesParams{
+		UserID:          created.ID,
+		SelectedYear:    2011,
+		Timezone:        "America/New_York",
+		DigestEnabled:   true,
+		DigestHour:      9,
+		ReplayStartDate: &startDate,
+	}); err == nil {
+		t.Fatal("expected error when only ReplayStartDate is set")
+	}
+	if _, err := s.Pool().Exec(ctx, `UPDATE users SET replay_start_date = NULL WHERE id = $1`, created.ID); err == nil {
+		t.Fatal("expected DB check constraint to reject half-null replay date pair")
+	}
+
+	// Clearing back to nil succeeds.
+	clearedDate, err := s.UpdateUserPreferences(ctx, UpdateUserPreferencesParams{
+		UserID:        created.ID,
+		SelectedYear:  2011,
+		Timezone:      "America/New_York",
+		DigestEnabled: true,
+		DigestHour:    9,
+	})
+	if err != nil {
+		t.Fatalf("UpdateUserPreferences clear date failed: %v", err)
+	}
+	if clearedDate.ReplayStartDate != nil || clearedDate.ReplayAnchorDate != nil {
+		t.Fatalf("expected cleared dates to be nil, got %+v", clearedDate)
+	}
 
 	reupserted, err := s.UpsertGoogleUser(ctx, UpsertGoogleUserParams{
 		GoogleSub:   "sub-123",

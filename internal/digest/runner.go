@@ -144,8 +144,7 @@ func (r *Runner) processUser(ctx context.Context, now time.Time, user store.User
 		return
 	}
 
-	year := effectiveYear(user.SelectedYear)
-	today := timeproj.ProjectDate(now, loc, year)
+	today := timeproj.ProjectSchedule(now, loc, user.ReplaySchedule())
 	videos, err := r.store.ListUserFeedVideos(ctx, store.FeedQuery{
 		UserID:     user.ID,
 		StartUTC:   today.StartUTC,
@@ -244,14 +243,6 @@ func (r *Runner) processUser(ctx context.Context, now time.Time, user store.User
 	}
 
 	stats.Sent++
-}
-
-func effectiveYear(selected int16) int {
-	year := int(selected)
-	if !timeproj.ValidYear(year) {
-		return timeproj.DefaultYear
-	}
-	return year
 }
 
 func buildSettingsURL(appBaseURL string) string {

@@ -240,10 +240,14 @@
       </div>
 
       <div class="side-field-label">Private RSS feed</div>
+      {{if .CanUseRSS}}
       <div class="rss-copy-row">
         <input type="text" class="rss-input" id="side-rss-input" readonly value="{{.RSSURL}}" aria-label="Private RSS URL" />
         <button type="button" class="yt-btn yt-btn-default yt-btn-sm" id="side-copy-rss-btn" style="border-radius:0 2px 2px 0;">Copy</button>
       </div>
+      {{else}}
+      <div class="side-sub-note" style="margin-bottom:8px;">Pro plan ($24/year)</div>
+      {{end}}
 
       <div class="side-digest-row">
         <div>

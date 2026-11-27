@@ -797,6 +797,55 @@
     });
   }
 
+  function initSettingsReplayDate() {
+    var radios = document.querySelectorAll('input[name="replay_date_mode"]');
+    var box = document.getElementById('settings-custom-date-fields');
+    var monthSel = document.getElementById('settings-start-month');
+    var daySel = document.getElementById('settings-start-day');
+    var yearSel = document.getElementById('settings-year');
+    if (!radios.length || !box || !monthSel || !daySel) return;
+
+    function daysInMonth(year, month) {
+      return new Date(Date.UTC(year, month, 0)).getUTCDate();
+    }
+
+    function syncDayOptions() {
+      var year = parseInt((yearSel && yearSel.value) || '2013', 10) || 2013;
+      var month = parseInt(monthSel.value, 10) || 1;
+      var maxDays = daysInMonth(year, month);
+      var currentDay = parseInt(daySel.value, 10) || 1;
+      var clampedDay = currentDay > maxDays ? maxDays : currentDay;
+      for (var i = 0; i < daySel.options.length; i++) {
+        var optDay = parseInt(daySel.options[i].value, 10);
+        var invalid = optDay > maxDays;
+        daySel.options[i].disabled = invalid;
+        daySel.options[i].hidden = invalid;
+      }
+      if (currentDay > maxDays) {
+        daySel.value = String(clampedDay);
+      }
+    }
+
+    function syncMode() {
+      var isCustom = false;
+      radios.forEach(function (r) {
+        if (r.checked && r.value === 'custom') isCustom = true;
+      });
+      box.classList.toggle('is-disabled', !isCustom);
+      monthSel.disabled = !isCustom;
+      daySel.disabled = !isCustom;
+    }
+
+    radios.forEach(function (r) {
+      r.addEventListener('change', syncMode);
+    });
+    monthSel.addEventListener('change', syncDayOptions);
+    if (yearSel) yearSel.addEventListener('change', syncDayOptions);
+
+    syncDayOptions();
+    syncMode();
+  }
+
   document.addEventListener('DOMContentLoaded', function () {
     initSPFNavigation();
     initGuideToggle();
@@ -804,6 +853,7 @@
     initCarousels();
     initLandingYearSelect();
     initSubsYearSelect();
+    initSettingsReplayDate();
     initWatchActions();
     initCopyRSS();
     initRotateRSS();

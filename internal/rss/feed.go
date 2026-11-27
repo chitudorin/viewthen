@@ -71,16 +71,18 @@ func BuildAtomFeed(p FeedParams) ([]byte, error) {
 	if loc == nil {
 		loc = time.UTC
 	}
-	year := p.Year
-	if !timeproj.ValidYear(year) {
-		year = timeproj.DefaultYear
+	sched := p.User.ReplaySchedule()
+	if sched.StartDate == nil && p.Year != 0 {
+		sched.TargetYear = p.Year
 	}
+	projected := timeproj.ProjectSchedule(p.Now, loc, sched)
+	year := projected.Year
 
 	base := strings.TrimRight(strings.TrimSpace(p.BaseURL), "/")
 	selfHref := base + "/rss/" + url.PathEscape(p.User.RSSToken) + ".xml"
 	altHref := base + "/subscriptions"
 
-	updatedAt := timeproj.ProjectDate(p.Now, loc, year).StartUTC.UTC()
+	updatedAt := projected.StartUTC.UTC()
 	if len(p.Videos) > 0 {
 		latest := p.Videos[0].PublishedAt.UTC()
 		for _, v := range p.Videos[1:] {

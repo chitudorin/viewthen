@@ -288,8 +288,7 @@ func (h *HTTPHandler) HandleUnsubscribePost(w http.ResponseWriter, r *http.Reque
 func (h *HTTPHandler) buildUserDigest(ctx context.Context, user store.User, isSample bool) (RenderedDigest, string, error) {
 	now := h.now()
 	loc := timeproj.ParseLocation(user.Timezone)
-	year := effectiveYear(user.SelectedYear)
-	today := timeproj.ProjectDate(now, loc, year)
+	today := timeproj.ProjectSchedule(now, loc, user.ReplaySchedule())
 	cap := store.ChannelCapForUser(user, h.selfHosted)
 
 	videos, err := h.store.ListUserFeedVideos(ctx, store.FeedQuery{
@@ -306,7 +305,7 @@ func (h *HTTPHandler) buildUserDigest(ctx context.Context, user store.User, isSa
 
 	previewNotice := ""
 	if len(videos) == 0 {
-		startUTC, endUTC := timeproj.FeedWindow(now, loc, year)
+		startUTC, endUTC := timeproj.FeedWindowForDate(today)
 		fallbackVideos, err := h.store.ListUserFeedVideos(ctx, store.FeedQuery{
 			UserID:     user.ID,
 			StartUTC:   startUTC,

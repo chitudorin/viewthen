@@ -782,24 +782,6 @@ func TestPrivateRSSFeedIntegration(t *testing.T) {
 
 	user, sessCookie, csrfCookie, csrfToken := createAuthenticatedSession(t, srv, st, "rss-web@example.com", "free", 2013)
 
-	// Verify /settings renders the rotate private RSS URL form.
-	settingsReq := httptest.NewRequest(http.MethodGet, "/settings", nil)
-	settingsReq.AddCookie(sessCookie)
-	settingsRec := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(settingsRec, settingsReq)
-	if settingsRec.Code != http.StatusOK {
-		t.Fatalf("GET /settings = %d, want 200", settingsRec.Code)
-	}
-	for _, want := range []string{
-		`action="/settings/rss/rotate"`,
-		`id="settings-rotate-rss-btn"`,
-		`https://viewthen.com/rss/` + user.RSSToken + `.xml`,
-	} {
-		if !strings.Contains(settingsRec.Body.String(), want) {
-			t.Errorf("GET /settings missing %q", want)
-		}
-	}
-
 	// Seed 25 subscribed channels with 1 video each inside the 7-day projected window.
 	var videos []store.Video
 	for i := 1; i <= 25; i++ {
@@ -826,49 +808,39 @@ func TestPrivateRSSFeedIntegration(t *testing.T) {
 		t.Fatalf("UpsertVideos: %v", err)
 	}
 
-	// 1. GET /rss/{token}.xml returns 200 OK, Atom XML, strong ETag, ZERO Set-Cookie headers, and 20-channel Free cap.
+	// 1. Free hosted user (SelfHosted=false): RSS hidden on /settings, /rss/{token}.xml returns 403, rotate returns 403.
 	rssPath := "/rss/" + user.RSSToken + ".xml"
-	rssReq := httptest.NewRequest(http.MethodGet, rssPath, nil)
-	rssRec := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(rssRec, rssReq)
-
-	if rssRec.Code != http.StatusOK {
-		t.Fatalf("GET %s = %d, want 200", rssPath, rssRec.Code)
-	}
-	if ct := rssRec.Header().Get("Content-Type"); ct != "application/atom+xml; charset=utf-8" {
-		t.Fatalf("Content-Type = %q, want application/atom+xml; charset=utf-8", ct)
-	}
-	if cc := rssRec.Header().Get("Cache-Control"); cc != "private, max-age=900" {
-		t.Fatalf("Cache-Control = %q, want private, max-age=900", cc)
-	}
-	if len(rssRec.Result().Cookies()) != 0 || rssRec.Header().Get("Set-Cookie") != "" {
-		t.Fatalf("RSS response emitted unexpected Set-Cookie headers: %v", rssRec.Header().Values("Set-Cookie"))
-	}
-	etag := rssRec.Header().Get("ETag")
-	if etag == "" {
-		t.Fatal("missing ETag header on RSS response")
+	freeSettingsReq := httptest.NewRequest(http.MethodGet, "/settings", nil)
+	freeSettingsReq.AddCookie(sessCookie)
+	freeSettingsRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(freeSettingsRec, freeSettingsReq)
+	if freeSettingsRec.Code != http.StatusOK || strings.Contains(freeSettingsRec.Body.String(), user.RSSToken) || !strings.Contains(freeSettingsRec.Body.String(), "Private RSS feed is a Pro feature") {
+		t.Fatalf("Free hosted /settings unexpected state: code=%d", freeSettingsRec.Code)
 	}
 
-	var feed rss.Feed
-	if err := xml.Unmarshal(rssRec.Body.Bytes(), &feed); err != nil {
-		t.Fatalf("decode Atom XML: %v", err)
+	freeRSSReq := httptest.NewRequest(http.MethodGet, rssPath, nil)
+	freeRSSRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(freeRSSRec, freeRSSReq)
+	if freeRSSRec.Code != http.StatusForbidden {
+		t.Fatalf("Free hosted GET %s = %d, want 403", rssPath, freeRSSRec.Code)
 	}
-	if len(feed.Entries) != 20 {
-		t.Fatalf("free RSS feed entries = %d, want 20 (cap enforced)", len(feed.Entries))
-	}
-	if feed.Entries[0].Link.Href != "https://www.youtube.com/watch?v=rssvid00001" {
-		t.Fatalf("entry[0] link = %q", feed.Entries[0].Link.Href)
-	}
-	if !strings.Contains(feed.Entries[0].Content.Body, "https://i.ytimg.com/vi/rssvid00001/mqdefault.jpg") {
-		t.Fatalf("entry[0] content missing mqdefault.jpg: %s", feed.Entries[0].Content.Body)
-	}
-	for _, entry := range feed.Entries {
-		if strings.HasSuffix(entry.Title, "21") || strings.HasSuffix(entry.Title, "25") {
-			t.Fatalf("free RSS feed included channel beyond 20-channel cap: %q", entry.Title)
-		}
+	if len(freeRSSRec.Result().Cookies()) != 0 {
+		t.Fatalf("403 RSS emitted Set-Cookie: %v", freeRSSRec.Header().Values("Set-Cookie"))
 	}
 
-	// SelfHosted=true serves all 25 channels with zero Set-Cookie headers.
+	freeRotReq := httptest.NewRequest(http.MethodPost, "/settings/rss/rotate", strings.NewReader("{}"))
+	freeRotReq.Header.Set("Content-Type", "application/json")
+	freeRotReq.Header.Set("Accept", "application/json")
+	freeRotReq.Header.Set("X-CSRF-Token", csrfToken)
+	freeRotReq.AddCookie(sessCookie)
+	freeRotReq.AddCookie(csrfCookie)
+	freeRotRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(freeRotRec, freeRotReq)
+	if freeRotRec.Code != http.StatusForbidden {
+		t.Fatalf("Free hosted POST /settings/rss/rotate = %d, want 403", freeRotRec.Code)
+	}
+
+	// SelfHosted=true serves all 25 channels even on free plan with zero Set-Cookie headers.
 	shSrv := NewServer(ServerConfig{
 		Store:         st,
 		FeedStore:     st,
@@ -892,6 +864,63 @@ func TestPrivateRSSFeedIntegration(t *testing.T) {
 	}
 	if len(shFeed.Entries) != 25 {
 		t.Fatalf("self-hosted RSS entries = %d, want 25", len(shFeed.Entries))
+	}
+
+	// Upgrade user to Pro -> /settings renders rotate form and /rss/{token}.xml returns 200 OK, Atom XML, ETag, zero Set-Cookie.
+	if _, err := st.UpdateUserPlan(ctx, user.ID, "pro"); err != nil {
+		t.Fatalf("UpdateUserPlan pro: %v", err)
+	}
+
+	settingsReq := httptest.NewRequest(http.MethodGet, "/settings", nil)
+	settingsReq.AddCookie(sessCookie)
+	settingsRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(settingsRec, settingsReq)
+	if settingsRec.Code != http.StatusOK {
+		t.Fatalf("GET /settings = %d, want 200", settingsRec.Code)
+	}
+	for _, want := range []string{
+		`action="/settings/rss/rotate"`,
+		`id="settings-rotate-rss-btn"`,
+		`https://viewthen.com/rss/` + user.RSSToken + `.xml`,
+	} {
+		if !strings.Contains(settingsRec.Body.String(), want) {
+			t.Errorf("GET /settings missing %q", want)
+		}
+	}
+
+	rssReq := httptest.NewRequest(http.MethodGet, rssPath, nil)
+	rssRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rssRec, rssReq)
+
+	if rssRec.Code != http.StatusOK {
+		t.Fatalf("Pro GET %s = %d, want 200", rssPath, rssRec.Code)
+	}
+	if ct := rssRec.Header().Get("Content-Type"); ct != "application/atom+xml; charset=utf-8" {
+		t.Fatalf("Content-Type = %q, want application/atom+xml; charset=utf-8", ct)
+	}
+	if cc := rssRec.Header().Get("Cache-Control"); cc != "private, max-age=900" {
+		t.Fatalf("Cache-Control = %q, want private, max-age=900", cc)
+	}
+	if len(rssRec.Result().Cookies()) != 0 || rssRec.Header().Get("Set-Cookie") != "" {
+		t.Fatalf("RSS response emitted unexpected Set-Cookie headers: %v", rssRec.Header().Values("Set-Cookie"))
+	}
+	etag := rssRec.Header().Get("ETag")
+	if etag == "" {
+		t.Fatal("missing ETag header on RSS response")
+	}
+
+	var feed rss.Feed
+	if err := xml.Unmarshal(rssRec.Body.Bytes(), &feed); err != nil {
+		t.Fatalf("decode Atom XML: %v", err)
+	}
+	if len(feed.Entries) != 25 {
+		t.Fatalf("pro RSS feed entries = %d, want 25", len(feed.Entries))
+	}
+	if feed.Entries[0].Link.Href != "https://www.youtube.com/watch?v=rssvid00001" {
+		t.Fatalf("entry[0] link = %q", feed.Entries[0].Link.Href)
+	}
+	if !strings.Contains(feed.Entries[0].Content.Body, "https://i.ytimg.com/vi/rssvid00001/mqdefault.jpg") {
+		t.Fatalf("entry[0] content missing mqdefault.jpg: %s", feed.Entries[0].Content.Body)
 	}
 
 	// 2. Conditional ETag / 304 Not Modified and ETag invalidation on new video.

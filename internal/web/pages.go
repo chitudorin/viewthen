@@ -68,6 +68,7 @@ type pageView struct {
 	ActiveChannelID string
 	ViewMode        string
 	RSSURL          string
+	CanUseRSS       bool
 	DigestHourLabel string
 	Years           []int
 }
@@ -150,19 +151,31 @@ type subscriptionsData struct {
 	GridViewHref       string
 }
 
+type monthOption struct {
+	Number int
+	Name   string
+}
+
 type settingsData struct {
 	pageView
-	Saved           bool
-	ErrorMsg        string
-	SelectedYear    int
-	Timezones       []string
-	CurrentTimezone string
-	DigestEnabled   bool
-	DigestHour      int16
-	Hours           []int
-	CanUseDigest    bool
-	Subscriptions   []subChannelView
-	ChannelCap      int
+	Saved              bool
+	ErrorMsg           string
+	SelectedYear       int
+	ReplayDateMode     string
+	ReplayStartMonth   int
+	ReplayStartDay     int
+	ProjectedDateLabel string
+	ReplayStartLabel   string
+	Months             []monthOption
+	Days               []int
+	Timezones          []string
+	CurrentTimezone    string
+	DigestEnabled      bool
+	DigestHour         int16
+	Hours              []int
+	CanUseDigest       bool
+	Subscriptions      []subChannelView
+	ChannelCap         int
 }
 
 func (s *Server) basePageView(r *http.Request, page, title string) pageView {
@@ -197,7 +210,8 @@ func (s *Server) basePageView(r *http.Request, page, title string) pageView {
 	} else {
 		pv.PlanLabel = "Free"
 	}
-	if user.RSSToken != "" {
+	pv.CanUseRSS = store.CanUseProFeatures(user, s.selfHosted)
+	if pv.CanUseRSS && user.RSSToken != "" {
 		base := strings.TrimRight(s.appBaseURL, "/")
 		pv.RSSURL = base + "/rss/" + url.PathEscape(user.RSSToken) + ".xml"
 	}
@@ -355,15 +369,11 @@ func (s *Server) handleSubscriptionsPage(w http.ResponseWriter, r *http.Request)
 	channelFilter := strings.TrimSpace(r.URL.Query().Get("channel"))
 	searchQuery := strings.TrimSpace(r.URL.Query().Get("q"))
 
-	selectedYear := int(user.SelectedYear)
-	if !timeproj.ValidYear(selectedYear) {
-		selectedYear = timeproj.DefaultYear
-	}
-
 	loc := timeproj.ParseLocation(user.Timezone)
 	now := s.now()
-	projected := timeproj.ProjectDate(now, loc, selectedYear)
-	startUTC, endUTC := timeproj.FeedWindow(now, loc, selectedYear)
+	projected := timeproj.ProjectSchedule(now, loc, user.ReplaySchedule())
+	startUTC, endUTC := timeproj.FeedWindowForDate(projected)
+	selectedYear := projected.Year
 
 	var subs []store.Channel
 	var indexStatus store.IndexingStatus
@@ -433,7 +443,7 @@ func (s *Server) handleSubscriptionsPage(w http.ResponseWriter, r *http.Request)
 		activeChannelName = channelFilter
 	}
 
-	groups := groupFeedVideos(feedVideos, filter, now, loc, selectedYear, searchQuery, viewMode)
+	groups := groupFeedVideos(feedVideos, filter, projected, loc, searchQuery, viewMode)
 
 	discViews := make([]discoveryCardView, len(recs))
 	for i, rec := range recs {
@@ -455,7 +465,7 @@ func (s *Server) handleSubscriptionsPage(w http.ResponseWriter, r *http.Request)
 	pv.ActiveChannelID = channelFilter
 	pv.ViewMode = viewMode
 
-	canUseDigest := s.selfHosted || pv.IsPro
+	canUseDigest := store.CanUseProFeatures(user, s.selfHosted)
 	digestStatus := "Off"
 	if !canUseDigest {
 		digestStatus = "Pro plan"
@@ -539,6 +549,14 @@ func (s *Server) handleSettingsPage(w http.ResponseWriter, r *http.Request) {
 	for i := 0; i < 24; i++ {
 		hours[i] = i
 	}
+	months := make([]monthOption, 12)
+	for m := 1; m <= 12; m++ {
+		months[m-1] = monthOption{Number: m, Name: time.Month(m).String()}
+	}
+	days := make([]int, 31)
+	for d := 1; d <= 31; d++ {
+		days[d-1] = d
+	}
 
 	pv := s.basePageView(r, "settings", "Settings — ViewThen")
 	selectedYear := int(user.SelectedYear)
@@ -546,19 +564,41 @@ func (s *Server) handleSettingsPage(w http.ResponseWriter, r *http.Request) {
 		selectedYear = timeproj.DefaultYear
 	}
 
+	loc := timeproj.ParseLocation(currentTZ)
+	now := s.now()
+	projected := timeproj.ProjectSchedule(now, loc, user.ReplaySchedule())
+	localNow := now.In(loc)
+	replayDateMode := "realtime"
+	startMonth := int(localNow.Month())
+	startDay := localNow.Day()
+	replayStartLabel := ""
+	if user.ReplayStartDate != nil && user.ReplayAnchorDate != nil {
+		replayDateMode = "custom"
+		startMonth = int(user.ReplayStartDate.Month())
+		startDay = user.ReplayStartDate.Day()
+		replayStartLabel = user.ReplayStartDate.Format("Jan 2, 2006")
+	}
+
 	data := settingsData{
-		pageView:        pv,
-		Saved:           r.URL.Query().Get("saved") == "1",
-		ErrorMsg:        strings.TrimSpace(r.URL.Query().Get("error")),
-		SelectedYear:    selectedYear,
-		Timezones:       tzList,
-		CurrentTimezone: currentTZ,
-		DigestEnabled:   user.DigestEnabled,
-		DigestHour:      user.DigestHour,
-		Hours:           hours,
-		CanUseDigest:    s.selfHosted || pv.IsPro,
-		Subscriptions:   subViews,
-		ChannelCap:      store.ChannelCapForUser(user, s.selfHosted),
+		pageView:           pv,
+		Saved:              r.URL.Query().Get("saved") == "1",
+		ErrorMsg:           strings.TrimSpace(r.URL.Query().Get("error")),
+		SelectedYear:       selectedYear,
+		ReplayDateMode:     replayDateMode,
+		ReplayStartMonth:   startMonth,
+		ReplayStartDay:     startDay,
+		ProjectedDateLabel: projected.DateLabel,
+		ReplayStartLabel:   replayStartLabel,
+		Months:             months,
+		Days:               days,
+		Timezones:          tzList,
+		CurrentTimezone:    currentTZ,
+		DigestEnabled:      user.DigestEnabled,
+		DigestHour:         user.DigestHour,
+		Hours:              hours,
+		CanUseDigest:       store.CanUseProFeatures(user, s.selfHosted),
+		Subscriptions:      subViews,
+		ChannelCap:         store.ChannelCapForUser(user, s.selfHosted),
 	}
 	s.renderPage(w, "settings.html", data, true)
 }
@@ -587,7 +627,7 @@ func (s *Server) handleStaticFile(path, contentType string) http.HandlerFunc {
 	}
 }
 
-func groupFeedVideos(videos []store.FeedVideo, filter string, now time.Time, loc *time.Location, targetYear int, searchQuery, viewMode string) []feedGroupView {
+func groupFeedVideos(videos []store.FeedVideo, filter string, projected timeproj.ProjectedDate, loc *time.Location, searchQuery, viewMode string) []feedGroupView {
 	if len(videos) == 0 {
 		return nil
 	}
@@ -602,7 +642,7 @@ func groupFeedVideos(videos []store.FeedVideo, filter string, now time.Time, loc
 	idxByKey := make(map[string]int, 3)
 
 	for _, v := range videos {
-		bucket := timeproj.BucketForTime(v.PublishedAt, now, loc, targetYear)
+		bucket := timeproj.BucketForProjectedDate(v.PublishedAt, projected, loc)
 		card := toVideoCard(v, buildSubsURL(filter, v.ChannelID, searchQuery, viewMode))
 		if idx, ok := idxByKey[bucket.Key]; ok {
 			groups[idx].Videos = append(groups[idx].Videos, card)

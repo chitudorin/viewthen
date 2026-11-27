@@ -166,3 +166,75 @@ func TestBucketForTime(t *testing.T) {
 		t.Fatalf("earlier bucket = %+v", bEarlier)
 	}
 }
+
+func TestDaysInMonthAndProjectSchedule(t *testing.T) {
+	if got := DaysInMonth(2012, time.February); got != 29 {
+		t.Fatalf("DaysInMonth(2012, Feb) = %d, want 29", got)
+	}
+	if got := DaysInMonth(2013, time.February); got != 28 {
+		t.Fatalf("DaysInMonth(2013, Feb) = %d, want 28", got)
+	}
+	if got := DaysInMonth(2013, time.April); got != 30 {
+		t.Fatalf("DaysInMonth(2013, Apr) = %d, want 30", got)
+	}
+	if got := DaysInMonth(2013, 0); got != 0 {
+		t.Fatalf("DaysInMonth(2013, 0) = %d, want 0", got)
+	}
+
+	ny := ParseLocation("America/New_York")
+	now := time.Date(2026, time.November, 27, 15, 0, 0, 0, ny)
+
+	// Nil start/anchor falls back to ProjectDate.
+	fallback := ProjectSchedule(now, ny, ReplaySchedule{TargetYear: 2013})
+	wantFallback := ProjectDate(now, ny, 2013)
+	if fallback.DateLabel != wantFallback.DateLabel || !fallback.StartUTC.Equal(wantFallback.StartUTC) {
+		t.Fatalf("fallback ProjectSchedule = %+v, want %+v", fallback, wantFallback)
+	}
+
+	// Custom schedule starts on Jan 1, 2013 anchored on Nov 27, 2026 -> +0 days = Jan 1, 2013; +5 days = Jan 6, 2013.
+	start := time.Date(2013, time.January, 1, 0, 0, 0, 0, time.UTC)
+	anchor := time.Date(2026, time.November, 27, 0, 0, 0, 0, time.UTC)
+	day0 := ProjectSchedule(now, ny, ReplaySchedule{TargetYear: 2013, StartDate: &start, AnchorDate: &anchor})
+	if day0.Year != 2013 || day0.Month != time.January || day0.Day != 1 || day0.DateLabel != "Jan 1, 2013" {
+		t.Fatalf("day0 = %+v, want Jan 1, 2013", day0)
+	}
+
+	day5 := ProjectSchedule(now.AddDate(0, 0, 5), ny, ReplaySchedule{TargetYear: 2013, StartDate: &start, AnchorDate: &anchor})
+	if day5.DateLabel != "Jan 6, 2013" {
+		t.Fatalf("day5 = %+v, want Jan 6, 2013", day5)
+	}
+	winStart, winEnd := FeedWindowForDate(day5)
+	if !winStart.Equal(time.Date(2012, time.December, 31, 0, 0, 0, 0, ny).UTC()) || !winEnd.Equal(day5.EndUTC) {
+		t.Fatalf("FeedWindowForDate(Jan 6, 2013) = (%v, %v)", winStart, winEnd)
+	}
+	if b := BucketForProjectedDate(time.Date(2013, time.January, 6, 12, 0, 0, 0, ny).UTC(), day5, ny); b.Key != "today" {
+		t.Fatalf("BucketForProjectedDate today = %+v", b)
+	}
+
+	// Dec 31 -> Jan 1 next year rollover.
+	yearEndStart := time.Date(2013, time.December, 30, 0, 0, 0, 0, time.UTC)
+	rollover := ProjectSchedule(now.AddDate(0, 0, 3), time.UTC, ReplaySchedule{TargetYear: 2013, StartDate: &yearEndStart, AnchorDate: &anchor})
+	if rollover.Year != 2014 || rollover.Month != time.January || rollover.Day != 2 {
+		t.Fatalf("year-end rollover = %+v, want Jan 2, 2014", rollover)
+	}
+
+	// Leap year Feb 29 advances cleanly to Mar 1.
+	leapStart := time.Date(2012, time.February, 29, 0, 0, 0, 0, time.UTC)
+	leapNext := ProjectSchedule(now.AddDate(0, 0, 1), time.UTC, ReplaySchedule{TargetYear: 2012, StartDate: &leapStart, AnchorDate: &anchor})
+	if leapNext.DateLabel != "Mar 1, 2012" {
+		t.Fatalf("leapNext = %+v, want Mar 1, 2012", leapNext)
+	}
+
+	// Upper and lower clamping at MinYear..MaxYearFor(now).
+	nearMaxStart := time.Date(2025, time.December, 20, 0, 0, 0, 0, time.UTC)
+	upper := ProjectSchedule(now.AddDate(0, 0, 30), time.UTC, ReplaySchedule{TargetYear: 2025, StartDate: &nearMaxStart, AnchorDate: &anchor})
+	maxYear := MaxYearFor(now.AddDate(0, 0, 30))
+	if upper.Year != maxYear || upper.Month != time.December || upper.Day != 31 {
+		t.Fatalf("upper clamp = %+v, want Dec 31, %d", upper, maxYear)
+	}
+	minStart := time.Date(2009, time.January, 5, 0, 0, 0, 0, time.UTC)
+	lower := ProjectSchedule(now.AddDate(0, 0, -30), time.UTC, ReplaySchedule{TargetYear: 2009, StartDate: &minStart, AnchorDate: &anchor})
+	if lower.Year != MinYear || lower.Month != time.January || lower.Day != 1 {
+		t.Fatalf("lower clamp = %+v, want Jan 1, 2009", lower)
+	}
+}
