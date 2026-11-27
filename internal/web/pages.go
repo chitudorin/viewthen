@@ -241,7 +241,7 @@ func (s *Server) renderPage(w http.ResponseWriter, name string, data any, cacheP
 }
 
 func (s *Server) handleLanding(w http.ResponseWriter, r *http.Request) {
-	if _, ok := auth.UserFromContext(r.Context()); ok && r.URL.Query().Get("view") != "home" {
+	if _, ok := auth.UserFromContext(r.Context()); ok {
 		http.Redirect(w, r, "/subscriptions", http.StatusSeeOther)
 		return
 	}
@@ -315,7 +315,7 @@ func (s *Server) handleLanding(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) landingYearURL(r *http.Request, year int) string {
 	if _, ok := auth.UserFromContext(r.Context()); ok {
-		return fmt.Sprintf("/?view=home&year=%d", year)
+		return "/subscriptions"
 	}
 	return fmt.Sprintf("/?year=%d", year)
 }
@@ -325,7 +325,7 @@ func (s *Server) handleEraQueryRedirect(w http.ResponseWriter, r *http.Request) 
 	if raw == "" {
 		target := "/"
 		if _, ok := auth.UserFromContext(r.Context()); ok {
-			target = "/?view=home"
+			target = "/subscriptions"
 		}
 		http.Redirect(w, r, target, http.StatusSeeOther)
 		return

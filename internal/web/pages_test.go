@@ -210,38 +210,15 @@ func TestAuthenticatedPagesWatchStateSettingsAndSelfHostedPlan(t *testing.T) {
 
 	user, sessCookie, csrfCookie, csrfToken := createAuthenticatedSession(t, srv, st, "viewer@example.com", "free", 2013)
 
-	// Logged-in GET / redirects 303 to /subscriptions; /?view=home renders 200 OK.
-	homeRedirReq := httptest.NewRequest(http.MethodGet, "/", nil)
-	homeRedirReq.AddCookie(sessCookie)
-	homeRedirRec := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(homeRedirRec, homeRedirReq)
-	if homeRedirRec.Code != http.StatusSeeOther || homeRedirRec.Header().Get("Location") != "/subscriptions" {
-		t.Fatalf("logged-in GET / = (%d, %q), want (303, /subscriptions)", homeRedirRec.Code, homeRedirRec.Header().Get("Location"))
-	}
-
-	homeViewReq := httptest.NewRequest(http.MethodGet, "/?view=home", nil)
-	homeViewReq.AddCookie(sessCookie)
-	homeViewRec := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(homeViewRec, homeViewReq)
-	if homeViewRec.Code != http.StatusOK {
-		t.Fatalf("logged-in GET /?view=home = %d, want 200", homeViewRec.Code)
-	}
-	homeViewBody := homeViewRec.Body.String()
-	for _, want := range []string{"guide-toggle-btn", `id="guide"`, "My Subscriptions"} {
-		if !strings.Contains(homeViewBody, want) {
-			t.Errorf("logged-in GET /?view=home missing %q", want)
+	// Logged-in GET /, /?view=home, and /era/2012 all redirect 303 to /subscriptions (no trending for logged-in users).
+	for _, p := range []string{"/", "/?view=home", "/era/2012"} {
+		authRedirReq := httptest.NewRequest(http.MethodGet, p, nil)
+		authRedirReq.AddCookie(sessCookie)
+		authRedirRec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(authRedirRec, authRedirReq)
+		if authRedirRec.Code != http.StatusSeeOther || authRedirRec.Header().Get("Location") != "/subscriptions" {
+			t.Fatalf("logged-in GET %s = (%d, %q), want (303, /subscriptions)", p, authRedirRec.Code, authRedirRec.Header().Get("Location"))
 		}
-	}
-	if strings.Contains(homeViewBody, "BROWSE YEARS") {
-		t.Errorf("logged-in GET /?view=home should not contain BROWSE YEARS")
-	}
-
-	authEraReq := httptest.NewRequest(http.MethodGet, "/era/2012", nil)
-	authEraReq.AddCookie(sessCookie)
-	authEraRec := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(authEraRec, authEraReq)
-	if authEraRec.Code != http.StatusSeeOther || authEraRec.Header().Get("Location") != "/?view=home&year=2012" {
-		t.Fatalf("logged-in GET /era/2012 = (%d, %q), want (303, /?view=home&year=2012)", authEraRec.Code, authEraRec.Header().Get("Location"))
 	}
 
 	// Seed a subscribed channel with 2 uploads (today & yesterday) and 1 discovery channel.
@@ -264,7 +241,7 @@ func TestAuthenticatedPagesWatchStateSettingsAndSelfHostedPlan(t *testing.T) {
 		t.Fatalf("UpsertVideos: %v", err)
 	}
 
-	// GET /subscriptions shows chronological groups, escaped title, discovery shelf, Pro RSS upgrade note (no private RSS URL for Free hosted user), and NO "+ N more" pill.
+	// GET /subscriptions shows chronological groups, escaped title, discovery shelf, and NO unavailable right-sidebar cards, email preview UI, or Trending link for Free hosted user.
 	subsReq := httptest.NewRequest(http.MethodGet, "/subscriptions", nil)
 	subsReq.AddCookie(sessCookie)
 	subsRec := httptest.NewRecorder()
@@ -280,17 +257,31 @@ func TestAuthenticatedPagesWatchStateSettingsAndSelfHostedPlan(t *testing.T) {
 		"Sub &lt;Channel&gt;",
 		"Also uploaded on Nov 24, 2013",
 		"Disc Channel",
-		"Pro plan ($24/year)",
+		"guide-toggle-btn",
+		`id="guide"`,
+		"My Subscriptions",
 	} {
 		if !strings.Contains(subsBody, want) {
 			t.Errorf("/subscriptions missing %q", want)
 		}
 	}
-	if strings.Contains(subsBody, user.RSSToken) {
-		t.Fatal("Free hosted /subscriptions exposed private RSS token")
-	}
-	if strings.Contains(subsBody, "grouped-more-pill") {
-		t.Fatal("/subscriptions contains forbidden grouped-more-pill")
+	for _, unwanted := range []string{
+		user.RSSToken,
+		"grouped-more-pill",
+		"secondary-col",
+		"RSS &amp; Email",
+		"Private RSS feed",
+		"Daily email digest",
+		"side-preview-email-btn",
+		"guide-email-digest-btn",
+		"dd-open-email-btn",
+		"email-modal-backdrop",
+		"view=home",
+		"Trending",
+	} {
+		if strings.Contains(subsBody, unwanted) {
+			t.Errorf("Free hosted /subscriptions should not contain %q", unwanted)
+		}
 	}
 	assertNoForbiddenStrings(t, "GET /subscriptions", subsBody)
 
@@ -359,6 +350,11 @@ func TestAuthenticatedPagesWatchStateSettingsAndSelfHostedPlan(t *testing.T) {
 	setGetBody := setGetRec.Body.String()
 	if strings.Contains(setGetBody, user.RSSToken) || strings.Contains(setGetBody, "settings-rotate-rss-btn") {
 		t.Fatalf("Free hosted /settings exposed private RSS controls")
+	}
+	for _, unwanted := range []string{"view=home", "Trending", "email-modal-backdrop"} {
+		if strings.Contains(setGetBody, unwanted) {
+			t.Errorf("Free hosted /settings should not contain %q", unwanted)
+		}
 	}
 	if !strings.Contains(setGetBody, "Private RSS feed is a Pro feature") {
 		t.Fatalf("Free hosted /settings missing Pro RSS feature message")
@@ -501,7 +497,7 @@ func TestAuthenticatedPagesWatchStateSettingsAndSelfHostedPlan(t *testing.T) {
 		t.Fatalf("expected cleared custom dates, got %+v", clearedUser)
 	}
 
-	// Upgrading to Pro reveals RSS URL on /subscriptions and /settings.
+	// Upgrading to Pro reveals RSS URL and digest Settings link on /subscriptions without email preview UI.
 	proUser, err := st.UpdateUserPlan(ctx, user.ID, "pro")
 	if err != nil {
 		t.Fatalf("UpdateUserPlan pro: %v", err)
@@ -510,8 +506,14 @@ func TestAuthenticatedPagesWatchStateSettingsAndSelfHostedPlan(t *testing.T) {
 	proSubsReq.AddCookie(sessCookie)
 	proSubsRec := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(proSubsRec, proSubsReq)
-	if proSubsRec.Code != http.StatusOK || !strings.Contains(proSubsRec.Body.String(), "https://viewthen.com/rss/"+proUser.RSSToken+".xml") {
-		t.Fatalf("Pro /subscriptions missing RSS URL")
+	proSubsBody := proSubsRec.Body.String()
+	if proSubsRec.Code != http.StatusOK || !strings.Contains(proSubsBody, "secondary-col") || !strings.Contains(proSubsBody, "https://viewthen.com/rss/"+proUser.RSSToken+".xml") {
+		t.Fatalf("Pro /subscriptions missing secondary-col or RSS URL")
+	}
+	for _, unwanted := range []string{"side-preview-email-btn", "guide-email-digest-btn", "dd-open-email-btn", "email-modal-backdrop"} {
+		if strings.Contains(proSubsBody, unwanted) {
+			t.Errorf("Pro /subscriptions should not contain %q", unwanted)
+		}
 	}
 
 	// SelfHosted=false: authenticated POST /settings/plan must return 404.
