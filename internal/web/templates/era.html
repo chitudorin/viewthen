@@ -18,7 +18,7 @@
     {{range .Years}}
     <li>
       <a href="/era/{{.}}" class="guide-item{{if eq . $.Year}} is-active{{end}}">
-        <span class="cat-dot">{{.}}</span>
+        <span class="guide-icon"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M8 2a6 6 0 100 12A6 6 0 008 2zm.6 2.8v3.4l2.4 1.4-.6 1L7.4 8.9V4.8h1.2z" fill="currentColor"/></svg></span>
         <span class="guide-label">{{.}}</span>
       </a>
     </li>
