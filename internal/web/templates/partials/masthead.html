@@ -39,13 +39,13 @@
       <div class="account-menu-wrap">
         <button type="button" id="account-btn" class="account-avatar-btn" title="Account" aria-label="Account menu">
           <span class="user-avatar-box">
-            {{if .User.AvatarURL}}<img src="{{.User.AvatarURL}}" alt="" />{{else}}{{.UserInitial}}{{end}}
+            {{if .User.AvatarURL}}<img src="{{.User.AvatarURL}}" alt="" referrerpolicy="no-referrer" />{{else}}{{.UserInitial}}{{end}}
           </span>
         </button>
         <div id="account-dropdown" class="yt-dropdown" hidden>
           <div class="account-dropdown-head">
             <span class="user-avatar-box user-avatar-lg">
-              {{if .User.AvatarURL}}<img src="{{.User.AvatarURL}}" alt="" />{{else}}{{.UserInitial}}{{end}}
+              {{if .User.AvatarURL}}<img src="{{.User.AvatarURL}}" alt="" referrerpolicy="no-referrer" />{{else}}{{.UserInitial}}{{end}}
             </span>
             <div>
               <div class="account-name">{{.DisplayName}}</div>

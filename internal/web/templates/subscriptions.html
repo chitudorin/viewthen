@@ -32,7 +32,7 @@
     {{range .Subscriptions}}
     <li>
       <a href="{{.FilterHref}}" class="guide-item{{if .IsActive}} is-active{{end}}">
-        {{if .ThumbnailURL}}<img class="guide-avatar" src="{{.ThumbnailURL}}" alt="" loading="lazy" />{{end}}
+        {{if .ThumbnailURL}}<img class="guide-avatar" src="{{.ThumbnailURL}}" alt="" loading="lazy" referrerpolicy="no-referrer" />{{end}}
         <span class="guide-label">{{if .Title}}{{.Title}}{{else}}{{.ID}}{{end}}</span>
       </a>
     </li>
@@ -121,7 +121,7 @@
         <article class="subs-grid-card{{if .Watched}} is-watched{{end}}" data-video-id="{{.ID}}">
           <div class="yt-thumb-wrap">
             <a class="yt-thumb-link js-video-link" data-video-id="{{.ID}}" href="https://www.youtube.com/watch?v={{.ID}}" target="_blank" rel="noopener">
-              <img src="https://i.ytimg.com/vi/{{.ID}}/mqdefault.jpg" alt="{{.Title}}" loading="lazy" />
+              <img src="https://i.ytimg.com/vi/{{.ID}}/mqdefault.jpg" alt="{{.Title}}" loading="lazy" referrerpolicy="no-referrer" />
               {{if .DurationText}}<span class="yt-duration">{{.DurationText}}</span>{{end}}
               {{if .Watched}}<span class="yt-watched-overlay"><span class="yt-watched-tag">Watched</span></span>{{end}}
             </a>
@@ -139,7 +139,7 @@
         <article class="sub-feed-item{{if .Watched}} is-watched{{end}}" data-video-id="{{.ID}}">
           <div class="sub-item-actor-row">
             <div class="sub-actor-left">
-              {{if .ChannelThumbnailURL}}<img class="sub-actor-avatar" src="{{.ChannelThumbnailURL}}" alt="" loading="lazy" />{{end}}
+              {{if .ChannelThumbnailURL}}<img class="sub-actor-avatar" src="{{.ChannelThumbnailURL}}" alt="" loading="lazy" referrerpolicy="no-referrer" />{{end}}
               <a class="sub-actor-name" href="{{.ChannelFilterHref}}">{{.ChannelTitle}}</a>
               <span>uploaded a video</span>
             </div>
@@ -152,7 +152,7 @@
             <div class="sub-item-thumb-col">
               <div class="yt-thumb-wrap">
                 <a class="yt-thumb-link js-video-link" data-video-id="{{.ID}}" href="https://www.youtube.com/watch?v={{.ID}}" target="_blank" rel="noopener">
-                  <img src="https://i.ytimg.com/vi/{{.ID}}/mqdefault.jpg" alt="{{.Title}}" loading="lazy" />
+                  <img src="https://i.ytimg.com/vi/{{.ID}}/mqdefault.jpg" alt="{{.Title}}" loading="lazy" referrerpolicy="no-referrer" />
                   {{if .DurationText}}<span class="yt-duration">{{.DurationText}}</span>{{end}}
                   {{if .Watched}}<span class="yt-watched-overlay"><span class="yt-watched-tag">Watched</span></span>{{end}}
                 </a>
@@ -201,7 +201,7 @@
         <article class="also-card">
           <div class="yt-thumb-wrap">
             <a class="yt-thumb-link" href="https://www.youtube.com/watch?v={{.VideoID}}" target="_blank" rel="noopener">
-              <img src="https://i.ytimg.com/vi/{{.VideoID}}/mqdefault.jpg" alt="{{.VideoTitle}}" loading="lazy" />
+              <img src="https://i.ytimg.com/vi/{{.VideoID}}/mqdefault.jpg" alt="{{.VideoTitle}}" loading="lazy" referrerpolicy="no-referrer" />
               {{if .DurationText}}<span class="yt-duration">{{.DurationText}}</span>{{end}}
             </a>
           </div>
