@@ -100,8 +100,10 @@ func TestPublicPagesAssetsAndEraValidation(t *testing.T) {
 			}
 		}
 		if tc.path == "/" || strings.HasPrefix(tc.path, "/?year=") {
-			if !strings.Contains(body, "SUBSCRIPTIONS") {
-				t.Errorf("GET %s missing SUBSCRIPTIONS", tc.path)
+			for _, wantLanding := range []string{"SUBSCRIPTIONS", "POPULAR CHANNELS", "#pricing", "#landing-trending-shelves"} {
+				if !strings.Contains(body, wantLanding) {
+					t.Errorf("GET %s missing %q", tc.path, wantLanding)
+				}
 			}
 		}
 		for _, unwanted := range []string{"hero-start-cta", "cat-dot", "BROWSE YEARS", "js-guide-year", `href="/era/`} {

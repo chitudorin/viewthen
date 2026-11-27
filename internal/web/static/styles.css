@@ -528,7 +528,7 @@ body.guide-open #guide {
 .guide-divider {
   height: 1px;
   background: #e2e2e2;
-  margin: 8px 16px;
+  margin: 8px 10px;
 }
 
 .guide-list {
@@ -542,7 +542,7 @@ body.guide-open #guide {
   align-items: center;
   gap: 8px;
   width: 100%;
-  min-height: 25px;
+  min-height: 27px;
   padding: 3px 8px;
   background: transparent;
   border: none;
@@ -613,7 +613,7 @@ body.guide-open #guide {
   background: #f8f8f8;
   border: 1px solid #e2e2e2;
   padding: 10px;
-  margin: 4px 6px;
+  margin: 4px 8px;
 }
 
 .guide-box p {
