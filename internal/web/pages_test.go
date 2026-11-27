@@ -66,10 +66,12 @@ func TestPublicPagesAssetsAndEraValidation(t *testing.T) {
 		path     string
 		contains []string
 	}{
-		{"/", []string{"Relive YouTube from", "Sign in with Google", "Classic Science", "2013 Hero &lt;script&gt;alert(&#39;xss&#39;)&lt;/script&gt;", "Not affiliated with YouTube.", "landing-trending-shelves"}},
-		{"/?year=2013", []string{"Trending in 2013", "vid2013_hero", "https://i.ytimg.com/vi/vid2013_hero/mqdefault.jpg", "landing-trending-shelves"}},
-		{"/?year=2012", []string{"Trending in 2012", "2012 Classic Video", "landing-trending-shelves"}},
-		{"/?year=2025", []string{"Trending in 2025", "No trending videos cached for 2025 yet", "landing-trending-shelves"}},
+		{"/", []string{"Relive YouTube from", "Sign in with Google", "Classic Science", "2013 Hero &lt;script&gt;alert(&#39;xss&#39;)&lt;/script&gt;", "Not affiliated with YouTube.", "landing-dynamic-columns", "Active in 2013", "1 video in 2013"}},
+		{"/?year=2013", []string{"Trending in 2013", "vid2013_hero", "https://i.ytimg.com/vi/vid2013_hero/mqdefault.jpg", "landing-dynamic-columns", "Active in 2013"}},
+		{"/?year=2012", []string{"Trending in 2012", "2012 Classic Video", "Active in 2012", "1 video in 2012"}},
+		{"/?year=2025", []string{"Trending in 2025", "No trending videos cached for 2025 yet", "Active in 2025", "No channels cached for 2025 yet."}},
+		{"/pricing", []string{"Pricing", "Web subscriptions feed", "Private RSS feed", "$24", "SELF_HOSTED=true"}},
+		{"/about", []string{"About ViewThen", "How Time Projection Works", "subscriptions.csv", "AGPLv3"}},
 		{"/privacy", []string{"Privacy Policy", "https://policies.google.com/privacy", "https://www.youtube.com/t/terms"}},
 		{"/terms", []string{"Terms of Service", "AGPLv3", "https://www.youtube.com/t/terms"}},
 	} {
@@ -94,22 +96,18 @@ func TestPublicPagesAssetsAndEraValidation(t *testing.T) {
 				t.Errorf("GET %s missing %q", tc.path, want)
 			}
 		}
-		for _, wantGuide := range []string{"guide-toggle-btn", `id="guide"`} {
+		for _, wantGuide := range []string{"guide-toggle-btn", `id="guide"`, `href="/pricing"`, `href="/about"`, `href="/privacy"`, `href="/terms"`, "SUBSCRIPTIONS"} {
 			if !strings.Contains(body, wantGuide) {
 				t.Errorf("GET %s missing %q", tc.path, wantGuide)
 			}
 		}
-		if tc.path == "/" || strings.HasPrefix(tc.path, "/?year=") {
-			for _, wantLanding := range []string{"SUBSCRIPTIONS", "POPULAR CHANNELS", "#pricing", "#landing-trending-shelves"} {
-				if !strings.Contains(body, wantLanding) {
-					t.Errorf("GET %s missing %q", tc.path, wantLanding)
-				}
-			}
-		}
-		for _, unwanted := range []string{"hero-start-cta", "cat-dot", "BROWSE YEARS", "js-guide-year", `href="/era/`} {
+		for _, unwanted := range []string{"hero-start-cta", "cat-dot", "BROWSE YEARS", "js-guide-year", "POPULAR CHANNELS", `href="/era/`, `href="#pricing"`, `href="#landing-trending-shelves"`, "subscribers"} {
 			if strings.Contains(body, unwanted) {
 				t.Errorf("GET %s should not contain %q when logged out", tc.path, unwanted)
 			}
+		}
+		if tc.path == "/?year=2025" && strings.Contains(body, "Classic Science") {
+			t.Errorf("GET /?year=2025 should not show 2012/2013 channel Classic Science")
 		}
 		assertNoForbiddenStrings(t, "GET "+tc.path, body)
 	}

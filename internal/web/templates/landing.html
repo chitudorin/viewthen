@@ -1,57 +1,4 @@
-{{define "guide"}}
-<div class="guide-section">
-  <ul class="guide-list">
-    <li>
-      <a href="/" class="guide-item is-active">
-        <span class="guide-icon">
-          <svg viewBox="0 0 16 16" width="15" height="15"><path d="M8 1.5L1 7.5h2v6.5h4v-4h2v4h4V7.5h2L8 1.5z" fill="currentColor"/></svg>
-        </span>
-        <span class="guide-label">Home</span>
-      </a>
-    </li>
-    <li>
-      <a href="#landing-trending-shelves" class="guide-item">
-        <span class="guide-icon">
-          <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M8.7 1.2c.2 1.8-.8 3-2 4.1C5.4 6.5 4.5 7.6 4.5 9.4a3.5 3.5 0 007 0c0-1.6-.8-2.8-1.6-3.7-.2.9-.7 1.4-1.3 1.7.1-1.6.9-3.1.1-6.2z" fill="currentColor"/></svg>
-        </span>
-        <span class="guide-label">Trending</span>
-      </a>
-    </li>
-    <li>
-      <a href="#pricing" class="guide-item">
-        <span class="guide-icon">
-          <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M2 2.5A1.5 1.5 0 013.5 1h4.1c.4 0 .78.16 1.06.44l5.9 5.9a1.5 1.5 0 010 2.12l-4.1 4.1a1.5 1.5 0 01-2.12 0l-5.9-5.9A1.5 1.5 0 012 6.6V2.5zm3 1.75a1.25 1.25 0 100 2.5 1.25 1.25 0 000-2.5z" fill="currentColor"/></svg>
-        </span>
-        <span class="guide-label">Pricing</span>
-      </a>
-    </li>
-  </ul>
-</div>
-<div class="guide-divider"></div>
-<div class="guide-section">
-  <div class="guide-section-header"><span>SUBSCRIPTIONS</span></div>
-  <div class="guide-box">
-    <p>Sign in to see your subscriptions replayed from any past year.</p>
-    <a href="/auth/google" class="yt-btn yt-btn-primary yt-btn-sm" style="width:100%">Sign in</a>
-  </div>
-</div>
-{{if .PopularChannels}}
-<div class="guide-divider"></div>
-<div class="guide-section">
-  <div class="guide-section-header"><span>POPULAR CHANNELS</span></div>
-  <ul class="guide-list">
-    {{range .PopularChannels}}
-    <li>
-      <a href="https://www.youtube.com/channel/{{.ID}}" target="_blank" rel="noopener" class="guide-item">
-        {{if .ThumbnailURL}}<img class="guide-avatar" src="{{.ThumbnailURL}}" alt="" loading="lazy" />{{end}}
-        <span class="guide-label">{{.Title}}</span>
-      </a>
-    </li>
-    {{end}}
-  </ul>
-</div>
-{{end}}
-{{end}}
+{{define "guide"}}{{template "public_guide" .}}{{end}}
 
 {{define "content"}}
 <section class="yt-card tm-hero-card" aria-label="Choose replay year">
@@ -70,7 +17,7 @@
   </div>
 </section>
 
-<div class="content-columns">
+<div class="content-columns" id="landing-dynamic-columns">
   <section class="primary-col yt-card">
     <div id="landing-trending-shelves">
     <div class="feed-shelf featured-shelf">
@@ -147,48 +94,16 @@
     </div>
     {{end}}
     </div>
-
-    <div class="feed-shelf" id="pricing">
-      <div class="shelf-header">
-        <div class="shelf-header-left">
-          <h2 class="shelf-title">Pricing</h2>
-        </div>
-      </div>
-      <div class="pricing-grid">
-        <div class="price-card">
-          <div class="tm-kicker-row"><span class="yt-badge">Free</span></div>
-          <div class="price-amount">$0</div>
-          <div class="price-sub">Up to 20 channels</div>
-          <ul class="price-list">
-            <li>Web subscriptions feed</li>
-          </ul>
-          <a href="/auth/google" class="yt-btn yt-btn-default" style="margin-top:auto;">Start free</a>
-        </div>
-
-        <div class="price-card is-pro">
-          <div class="tm-kicker-row"><span class="yt-badge yt-badge-blue">Pro</span></div>
-          <div class="price-amount">$24 <span class="price-unit">/ year</span></div>
-          <div class="price-sub">$2/month, billed annually</div>
-          <ul class="price-list">
-            <li>Up to 500 channels</li>
-            <li>Private RSS feed</li>
-            <li>Daily email digest</li>
-            <li>Web subscriptions feed</li>
-          </ul>
-          <a href="/auth/google" class="yt-btn yt-btn-primary" style="margin-top:auto;">Get Pro &mdash; $24/year</a>
-        </div>
-      </div>
-    </div>
   </section>
 
-  <aside class="secondary-col" aria-label="Popular Channels">
+  <aside class="secondary-col" aria-label="Active channels in {{.SelectedYear}}">
     <div class="yt-card side-card">
       <div class="side-card-header">
-        <h3>Popular Channels</h3>
+        <h3>Active in {{.SelectedYear}}</h3>
       </div>
-      {{if .PopularChannels}}
+      {{if .ActiveChannels}}
       <ul class="rec-channels-list">
-        {{range .PopularChannels}}
+        {{range .ActiveChannels}}
         <li class="rec-channel-row">
           {{if .ThumbnailURL}}<img class="rec-channel-avatar" src="{{.ThumbnailURL}}" alt="" loading="lazy" />{{end}}
           <div class="rec-channel-info">
@@ -199,8 +114,16 @@
         {{end}}
       </ul>
       {{else}}
-      <p class="side-sub-note" style="margin:0;">Curated seed channels appear here after prewarming.</p>
+      <p class="side-sub-note" style="margin:0;">No channels cached for {{.SelectedYear}} yet.</p>
       {{end}}
+    </div>
+
+    <div class="yt-card side-card">
+      <div class="side-card-header">
+        <h3>Your Subscriptions</h3>
+      </div>
+      <p class="side-sub-note" style="margin:0 0 10px;">Import your channels to replay uploads chronologically without modern recommendations.</p>
+      <a href="/pricing" class="yt-btn yt-btn-default yt-btn-sm">View pricing</a>
     </div>
   </aside>
 </div>

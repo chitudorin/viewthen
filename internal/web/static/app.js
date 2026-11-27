@@ -155,8 +155,8 @@
       }).then(function (html) {
         if (thisReq !== reqID) return;
         var doc = new DOMParser().parseFromString(html, 'text/html');
-        var nextEl = doc.getElementById('landing-trending-shelves');
-        var currentEl = document.getElementById('landing-trending-shelves');
+        var nextEl = doc.getElementById('landing-dynamic-columns') || doc.getElementById('landing-trending-shelves');
+        var currentEl = document.getElementById('landing-dynamic-columns') || document.getElementById('landing-trending-shelves');
         if (!nextEl || !currentEl) {
           window.location.href = targetURL;
           return;

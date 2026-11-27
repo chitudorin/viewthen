@@ -1,0 +1,41 @@
+{{define "guide"}}{{template "public_guide" .}}{{end}}
+
+{{define "content"}}
+<section class="yt-card vt-page-card">
+  <div class="vt-page-head">
+    <h1>Pricing</h1>
+  </div>
+  <div class="vt-page-section">
+    <div class="pricing-grid">
+      <div class="price-card">
+        <div class="tm-kicker-row"><span class="yt-badge">Free</span></div>
+        <div class="price-amount">$0</div>
+        <div class="price-sub">Up to 20 channels</div>
+        <ul class="price-list">
+          <li>Web subscriptions feed</li>
+          <li>Follow today&rsquo;s date or choose a custom start date</li>
+        </ul>
+        <a href="/auth/google" class="yt-btn yt-btn-default" style="margin-top:auto;">Start free</a>
+      </div>
+
+      <div class="price-card is-pro">
+        <div class="tm-kicker-row"><span class="yt-badge yt-badge-blue">Pro</span></div>
+        <div class="price-amount">$24 <span class="price-unit">/ year</span></div>
+        <div class="price-sub">$2/month, billed annually</div>
+        <ul class="price-list">
+          <li>Up to 500 channels</li>
+          <li>Private RSS feed</li>
+          <li>Daily email digest</li>
+          <li>Web subscriptions feed</li>
+        </ul>
+        <a href="/auth/google" class="yt-btn yt-btn-primary" style="margin-top:auto;">Get Pro &mdash; $24/year</a>
+      </div>
+    </div>
+  </div>
+
+  <div class="vt-page-section vt-legal-doc">
+    <h2>Self-Hosted Open Source (AGPLv3)</h2>
+    <p>Prefer to run your own server? ViewThen is licensed under <a href="https://github.com/chitudorin/viewthen" target="_blank" rel="noopener">AGPLv3 on GitHub</a>. Deploy with <code>SELF_HOSTED=true</code> on your own PostgreSQL database, YouTube API key, and SMTP/SES credentials for unlimited channels, Private RSS, and daily digests.</p>
+  </div>
+</section>
+{{end}}

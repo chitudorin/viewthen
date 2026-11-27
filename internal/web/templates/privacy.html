@@ -1,12 +1,4 @@
-{{define "guide"}}
-<div class="guide-section">
-  <ul class="guide-list">
-    <li><a href="/" class="guide-item"><span class="guide-label">Home</span></a></li>
-    <li><a href="/privacy" class="guide-item is-active"><span class="guide-label">Privacy</span></a></li>
-    <li><a href="/terms" class="guide-item"><span class="guide-label">Terms</span></a></li>
-  </ul>
-</div>
-{{end}}
+{{define "guide"}}{{template "public_guide" .}}{{end}}
 
 {{define "content"}}
 <article class="yt-card vt-page-card vt-legal-doc">

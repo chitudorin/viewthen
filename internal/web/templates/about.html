@@ -1,0 +1,21 @@
+{{define "guide"}}{{template "public_guide" .}}{{end}}
+
+{{define "content"}}
+<article class="yt-card vt-page-card vt-legal-doc">
+  <div class="vt-page-head">
+    <h1>About ViewThen</h1>
+  </div>
+  <div class="vt-page-section">
+    <p>ViewThen helps you watch your YouTube subscriptions chronologically from any past year (2009 through last year) without modern algorithm recommendations getting in the way.</p>
+
+    <h2>How Time Projection Works</h2>
+    <p>Pick a target year (or set a custom start month and day in Settings) and your <strong>Subscriptions</strong> feed mirrors that calendar date day by day, showing uploads from a rolling 7-day window as if they were published today.</p>
+
+    <h2>Import Your Subscriptions</h2>
+    <p>Sign in with Google using basic profile scopes only, export <code>subscriptions.csv</code> via Google Takeout (or add channels by URL), and ViewThen indexes historical channel uploads into its 30-day rolling cache.</p>
+
+    <h2>Web, Private RSS, and Daily Digests</h2>
+    <p>Free accounts browse the chronological web feed for up to 20 channels. Pro accounts support up to 500 channels, secret Atom 1.0 RSS feeds, and customizable daily email digests. Self-hosters can run the full stack under AGPLv3 from <a href="https://github.com/chitudorin/viewthen" target="_blank" rel="noopener">GitHub</a>.</p>
+  </div>
+</article>
+{{end}}

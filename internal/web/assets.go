@@ -27,6 +27,8 @@ func loadPageTemplates() map[string]*template.Template {
 
 	pages := []string{
 		"landing.html",
+		"pricing.html",
+		"about.html",
 		"subscriptions.html",
 		"settings.html",
 		"privacy.html",

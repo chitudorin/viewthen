@@ -1,0 +1,85 @@
+{{define "public_guide"}}
+{{if .IsAuthenticated}}
+<div class="guide-section">
+  <ul class="guide-list">
+    <li>
+      <a href="/subscriptions" class="guide-item">
+        <span class="guide-label">My Subscriptions</span>
+      </a>
+    </li>
+    <li>
+      <a href="/settings" class="guide-item">
+        <span class="guide-label">Settings</span>
+      </a>
+    </li>
+    <li>
+      <a href="/pricing" class="guide-item{{if eq .Page "pricing"}} is-active{{end}}">
+        <span class="guide-label">Pricing</span>
+      </a>
+    </li>
+    <li>
+      <a href="/about" class="guide-item{{if eq .Page "about"}} is-active{{end}}">
+        <span class="guide-label">About</span>
+      </a>
+    </li>
+  </ul>
+</div>
+{{else}}
+<div class="guide-section">
+  <ul class="guide-list">
+    <li>
+      <a href="/" class="guide-item{{if eq .Page "landing"}} is-active{{end}}">
+        <span class="guide-icon">
+          <svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path d="M8 1.5L1 7.5h2v6.5h4v-4h2v4h4V7.5h2L8 1.5z" fill="currentColor"/></svg>
+        </span>
+        <span class="guide-label">Home</span>
+      </a>
+    </li>
+    <li>
+      <a href="/pricing" class="guide-item{{if eq .Page "pricing"}} is-active{{end}}">
+        <span class="guide-icon">
+          <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M2 2.5A1.5 1.5 0 013.5 1h4.1c.4 0 .78.16 1.06.44l5.9 5.9a1.5 1.5 0 010 2.12l-4.1 4.1a1.5 1.5 0 01-2.12 0l-5.9-5.9A1.5 1.5 0 012 6.6V2.5zm3 1.75a1.25 1.25 0 100 2.5 1.25 1.25 0 000-2.5z" fill="currentColor"/></svg>
+        </span>
+        <span class="guide-label">Pricing</span>
+      </a>
+    </li>
+    <li>
+      <a href="/about" class="guide-item{{if eq .Page "about"}} is-active{{end}}">
+        <span class="guide-icon">
+          <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M8 1.5a6.5 6.5 0 100 13 6.5 6.5 0 000-13zm.75 9.75h-1.5v-4.5h1.5v4.5zm0-6h-1.5V3.75h1.5v1.5z" fill="currentColor"/></svg>
+        </span>
+        <span class="guide-label">About</span>
+      </a>
+    </li>
+  </ul>
+</div>
+<div class="guide-divider"></div>
+<div class="guide-section">
+  <div class="guide-section-header"><span>SUBSCRIPTIONS</span></div>
+  <div class="guide-box">
+    <p>Sign in to see your subscriptions replayed from any past year.</p>
+    <a href="/auth/google" class="yt-btn yt-btn-primary yt-btn-sm" style="width:100%">Sign in</a>
+  </div>
+</div>
+{{end}}
+<div class="guide-divider"></div>
+<div class="guide-section">
+  <ul class="guide-list">
+    <li>
+      <a href="/privacy" class="guide-item{{if eq .Page "privacy"}} is-active{{end}}">
+        <span class="guide-label">Privacy</span>
+      </a>
+    </li>
+    <li>
+      <a href="/terms" class="guide-item{{if eq .Page "terms"}} is-active{{end}}">
+        <span class="guide-label">Terms</span>
+      </a>
+    </li>
+    <li>
+      <a href="https://github.com/chitudorin/viewthen" target="_blank" rel="noopener" class="guide-item">
+        <span class="guide-label">GitHub</span>
+      </a>
+    </li>
+  </ul>
+</div>
+{{end}}

@@ -19,7 +19,7 @@ import (
 // FeedStore defines the store queries required by SSR pages and interactive endpoints.
 type FeedStore interface {
 	ListPublicTrendingVideos(ctx context.Context, projected timeproj.ProjectedDate, limit int) ([]store.FeedVideo, error)
-	ListPopularSeedChannels(ctx context.Context, limit int) ([]store.Channel, error)
+	ListActiveChannelsForYear(ctx context.Context, projected timeproj.ProjectedDate, limit int) ([]store.YearChannel, error)
 	ListUserFeedVideos(ctx context.Context, q store.FeedQuery) ([]store.FeedVideo, error)
 	CountUserWatchLater(ctx context.Context, userID int64) (int, error)
 	ListUserSubscriptions(ctx context.Context, userID int64) ([]store.Channel, error)
@@ -124,7 +124,7 @@ type landingData struct {
 	HeroMain           *videoCardView
 	HeroSide           []videoCardView
 	CarouselVideos     []videoCardView
-	PopularChannels    []popularChannelView
+	ActiveChannels     []popularChannelView
 }
 
 type subscriptionsData struct {
@@ -267,7 +267,7 @@ func (s *Server) handleLanding(w http.ResponseWriter, r *http.Request) {
 	var heroMain *videoCardView
 	var heroSide []videoCardView
 	var carousel []videoCardView
-	var popular []popularChannelView
+	var activeChannels []popularChannelView
 
 	if s.feedStore != nil {
 		videos, err := s.feedStore.ListPublicTrendingVideos(r.Context(), projected, 16)
@@ -291,12 +291,12 @@ func (s *Server) handleLanding(w http.ResponseWriter, r *http.Request) {
 			carousel = cards[5:]
 		}
 
-		seeds, err := s.feedStore.ListPopularSeedChannels(r.Context(), 8)
+		yearChannels, err := s.feedStore.ListActiveChannelsForYear(r.Context(), projected, 8)
 		if err != nil {
 			http.Error(w, "failed to load channels", http.StatusInternalServerError)
 			return
 		}
-		popular = toPopularChannels(seeds)
+		activeChannels = toActiveChannels(yearChannels, year)
 	}
 
 	data := landingData{
@@ -306,7 +306,7 @@ func (s *Server) handleLanding(w http.ResponseWriter, r *http.Request) {
 		HeroMain:           heroMain,
 		HeroSide:           heroSide,
 		CarouselVideos:     carousel,
-		PopularChannels:    popular,
+		ActiveChannels:     activeChannels,
 	}
 	s.renderPage(w, "landing.html", data, pv.IsAuthenticated)
 }
@@ -601,6 +601,16 @@ func (s *Server) handleSettingsPage(w http.ResponseWriter, r *http.Request) {
 	s.renderPage(w, "settings.html", data, true)
 }
 
+func (s *Server) handlePricingPage(w http.ResponseWriter, r *http.Request) {
+	pv := s.basePageView(r, "pricing", "Pricing — ViewThen")
+	s.renderPage(w, "pricing.html", pv, pv.IsAuthenticated)
+}
+
+func (s *Server) handleAboutPage(w http.ResponseWriter, r *http.Request) {
+	pv := s.basePageView(r, "about", "About — ViewThen")
+	s.renderPage(w, "about.html", pv, pv.IsAuthenticated)
+}
+
 func (s *Server) handlePrivacyPage(w http.ResponseWriter, r *http.Request) {
 	pv := s.basePageView(r, "privacy", "Privacy Policy — ViewThen")
 	s.renderPage(w, "privacy.html", pv, pv.IsAuthenticated)
@@ -691,7 +701,7 @@ func toVideoCard(v store.FeedVideo, channelHref string) videoCardView {
 	}
 }
 
-func toPopularChannels(channels []store.Channel) []popularChannelView {
+func toActiveChannels(channels []store.YearChannel, year int) []popularChannelView {
 	out := make([]popularChannelView, len(channels))
 	for i, c := range channels {
 		title := c.Title
@@ -699,8 +709,10 @@ func toPopularChannels(channels []store.Channel) []popularChannelView {
 			title = c.ID
 		}
 		meta := ""
-		if c.SubscriberCount > 0 {
-			meta = formatCompactCount(c.SubscriberCount) + " subscribers"
+		if c.VideoCount == 1 {
+			meta = fmt.Sprintf("1 video in %d", year)
+		} else if c.VideoCount > 1 {
+			meta = fmt.Sprintf("%d videos in %d", c.VideoCount, year)
 		}
 		out[i] = popularChannelView{
 			ID:           c.ID,
