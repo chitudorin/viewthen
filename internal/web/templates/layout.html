@@ -16,11 +16,9 @@
   <div id="spf-progress-bar" aria-hidden="true"></div>
   {{template "masthead" .}}
   <div id="page-container">
-    {{if .ShowGuide}}
     <aside id="guide" aria-label="Guide">
       {{block "guide" .}}{{end}}
     </aside>
-    {{end}}
     <main id="content">
       {{block "content" .}}{{end}}
       {{template "footer" .}}

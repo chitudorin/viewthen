@@ -69,6 +69,7 @@
     document.addEventListener('click', function (e) {
       var link = e.target.closest('a[href]');
       if (!link) return;
+      if (link.classList.contains('js-guide-year')) return;
       if (link.target === '_blank' || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
       var href = link.getAttribute('href') || '';
       if (!href || href.charAt(0) === '#') return;
@@ -141,6 +142,13 @@
       return false;
     }
 
+    function syncGuideYear(year) {
+      var yearStr = String(year);
+      document.querySelectorAll('.js-guide-year').forEach(function (link) {
+        link.classList.toggle('is-active', link.getAttribute('data-year') === yearStr);
+      });
+    }
+
     function loadYear(year, pushHistory) {
       var targetURL = buildYearURL(year);
       var thisReq = ++reqID;
@@ -162,6 +170,7 @@
           return;
         }
         currentEl.innerHTML = nextEl.innerHTML;
+        syncGuideYear(year);
         if (doc.title) document.title = doc.title;
         if (pushHistory && window.history && window.history.pushState) {
           window.history.pushState({ year: year }, '', targetURL);
@@ -177,10 +186,22 @@
       loadYear(sel.value, true);
     });
 
+    document.addEventListener('click', function (e) {
+      var link = e.target.closest('.js-guide-year');
+      if (!link) return;
+      if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+      var year = link.getAttribute('data-year');
+      if (!year || !hasYearOption(year)) return;
+      e.preventDefault();
+      sel.value = year;
+      loadYear(year, true);
+    });
+
     window.addEventListener('popstate', function () {
       var year = new URLSearchParams(window.location.search).get('year') || initialYear;
       if (!hasYearOption(year)) return;
       sel.value = year;
+      syncGuideYear(year);
       loadYear(year, false);
     });
   }

@@ -1,3 +1,47 @@
+{{define "guide"}}
+<div class="guide-section">
+  <ul class="guide-list">
+    <li>
+      <a href="/" class="guide-item">
+        <span class="guide-icon">
+          <svg viewBox="0 0 16 16" width="15" height="15"><path d="M8 1.5L1 7.5h2v6.5h4v-4h2v4h4V7.5h2L8 1.5z" fill="currentColor"/></svg>
+        </span>
+        <span class="guide-label">Home</span>
+      </a>
+    </li>
+    <li>
+      <a href="#pricing" class="guide-item">
+        <span class="guide-icon">
+          <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M2 2.5A1.5 1.5 0 013.5 1h4.1c.4 0 .78.16 1.06.44l5.9 5.9a1.5 1.5 0 010 2.12l-4.1 4.1a1.5 1.5 0 01-2.12 0l-5.9-5.9A1.5 1.5 0 012 6.6V2.5zm3 1.75a1.25 1.25 0 100 2.5 1.25 1.25 0 000-2.5z" fill="currentColor"/></svg>
+        </span>
+        <span class="guide-label">Pricing</span>
+      </a>
+    </li>
+  </ul>
+</div>
+<div class="guide-divider"></div>
+<div class="guide-section">
+  <div class="guide-section-header"><span>BROWSE YEARS</span></div>
+  <ul class="guide-list">
+    {{range .Years}}
+    <li>
+      <a href="/?year={{.}}" class="guide-item js-guide-year{{if eq . $.SelectedYear}} is-active{{end}}" data-year="{{.}}">
+        <span class="guide-icon"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M8 2a6 6 0 100 12A6 6 0 008 2zm.6 2.8v3.4l2.4 1.4-.6 1L7.4 8.9V4.8h1.2z" fill="currentColor"/></svg></span>
+        <span class="guide-label">{{.}}</span>
+      </a>
+    </li>
+    {{end}}
+  </ul>
+</div>
+<div class="guide-divider"></div>
+<div class="guide-section">
+  <div class="guide-box">
+    <p>Sign in and bring your subscriptions to replay them from any past year.</p>
+    <a href="/auth/google" class="yt-btn yt-btn-primary yt-btn-sm" style="width:100%">Sign in</a>
+  </div>
+</div>
+{{end}}
+
 {{define "content"}}
 <section class="yt-card tm-hero-card" aria-label="Choose replay year">
   <div class="tm-hero-row">

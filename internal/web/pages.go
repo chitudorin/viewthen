@@ -55,7 +55,6 @@ type pageView struct {
 	Page            string
 	CSRFToken       string
 	IsAuthenticated bool
-	ShowGuide       bool
 	User            store.User
 	DisplayName     string
 	UserInitial     string
@@ -193,7 +192,6 @@ func (s *Server) basePageView(r *http.Request, page, title string) pageView {
 	}
 
 	pv.IsAuthenticated = true
-	pv.ShowGuide = true
 	pv.User = user
 	pv.DisplayName = strings.TrimSpace(user.DisplayName)
 	if pv.DisplayName == "" {
