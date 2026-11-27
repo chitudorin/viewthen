@@ -40,24 +40,6 @@
   </ul>
 </div>
 
-<div class="guide-divider"></div>
-
-<div class="guide-section">
-  <ul class="guide-list">
-    <li>
-      <button type="button" class="guide-item" id="guide-import-csv-btn">
-        <span class="guide-icon">+</span>
-        <span class="guide-label">Import subscriptions.csv</span>
-      </button>
-    </li>
-    <li>
-      <a href="/settings" class="guide-item">
-        <span class="guide-icon">&#9881;</span>
-        <span class="guide-label">Settings</span>
-      </a>
-    </li>
-  </ul>
-</div>
 {{end}}
 
 {{define "content"}}
@@ -66,14 +48,7 @@
     <div class="subs-header-bar">
       <div class="subs-header-left">
         <h1 class="subs-page-title">Subscriptions</h1>
-        <span class="subs-date-inline">
-          <span>{{.ProjectedMonthDay}},</span>
-          <select id="subs-year-select" class="subs-year-select" aria-label="Choose replay year">
-            {{range .Years}}
-            <option value="{{.}}"{{if eq . $.SelectedYear}} selected{{end}}>{{.}}</option>
-            {{end}}
-          </select>
-        </span>
+        <span class="subs-date-inline">{{.ProjectedDateLabel}}</span>
         {{if not .AllReady}}
         <span class="vt-status-pill" id="subs-indexing-pill" data-needs-poll="{{.NeedsPoll}}">{{.StatusSummary}}</span>
         {{end}}

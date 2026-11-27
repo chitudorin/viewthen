@@ -70,6 +70,8 @@ type pageView struct {
 	CanUseRSS       bool
 	DigestHourLabel string
 	Years           []int
+	SelectedYear    int
+	ExplicitYear    bool
 }
 
 type videoCardView struct {
@@ -119,7 +121,6 @@ type discoveryCardView struct {
 
 type landingData struct {
 	pageView
-	SelectedYear       int
 	ProjectedDateLabel string
 	HeroMain           *videoCardView
 	HeroSide           []videoCardView
@@ -129,7 +130,6 @@ type landingData struct {
 
 type subscriptionsData struct {
 	pageView
-	SelectedYear       int
 	ProjectedMonthDay  string
 	ProjectedDateLabel string
 	AllReady           bool
@@ -159,7 +159,6 @@ type settingsData struct {
 	pageView
 	Saved              bool
 	ErrorMsg           string
-	SelectedYear       int
 	ReplayDateMode     string
 	ReplayStartMonth   int
 	ReplayStartDay     int
@@ -258,6 +257,8 @@ func (s *Server) handleLanding(w http.ResponseWriter, r *http.Request) {
 		title = fmt.Sprintf("Trending in %d — ViewThen", year)
 	}
 	pv := s.basePageView(r, "landing", title)
+	pv.SelectedYear = year
+	pv.ExplicitYear = explicitYear
 	loc := time.UTC
 	if pv.IsAuthenticated && pv.User.Timezone != "" {
 		loc = timeproj.ParseLocation(pv.User.Timezone)
@@ -301,7 +302,6 @@ func (s *Server) handleLanding(w http.ResponseWriter, r *http.Request) {
 
 	data := landingData{
 		pageView:           pv,
-		SelectedYear:       year,
 		ProjectedDateLabel: projected.DateLabel,
 		HeroMain:           heroMain,
 		HeroSide:           heroSide,
@@ -457,6 +457,7 @@ func (s *Server) handleSubscriptionsPage(w http.ResponseWriter, r *http.Request)
 	}
 
 	pv := s.basePageView(r, "subscriptions", "Subscriptions — ViewThen")
+	pv.SelectedYear = selectedYear
 	pv.ShowSearch = true
 	pv.SearchQuery = searchQuery
 	pv.ActiveFilter = filter
@@ -476,7 +477,6 @@ func (s *Server) handleSubscriptionsPage(w http.ResponseWriter, r *http.Request)
 
 	data := subscriptionsData{
 		pageView:           pv,
-		SelectedYear:       selectedYear,
 		ProjectedMonthDay:  projected.MonthDayLabel,
 		ProjectedDateLabel: projected.DateLabel,
 		AllReady:           allReady,
@@ -561,6 +561,7 @@ func (s *Server) handleSettingsPage(w http.ResponseWriter, r *http.Request) {
 	if !timeproj.ValidYear(selectedYear) {
 		selectedYear = timeproj.DefaultYear
 	}
+	pv.SelectedYear = selectedYear
 
 	loc := timeproj.ParseLocation(currentTZ)
 	now := s.now()
@@ -581,7 +582,6 @@ func (s *Server) handleSettingsPage(w http.ResponseWriter, r *http.Request) {
 		pageView:           pv,
 		Saved:              r.URL.Query().Get("saved") == "1",
 		ErrorMsg:           strings.TrimSpace(r.URL.Query().Get("error")),
-		SelectedYear:       selectedYear,
 		ReplayDateMode:     replayDateMode,
 		ReplayStartMonth:   startMonth,
 		ReplayStartDay:     startDay,
@@ -599,11 +599,6 @@ func (s *Server) handleSettingsPage(w http.ResponseWriter, r *http.Request) {
 		ChannelCap:         store.ChannelCapForUser(user, s.selfHosted),
 	}
 	s.renderPage(w, "settings.html", data, true)
-}
-
-func (s *Server) handlePricingPage(w http.ResponseWriter, r *http.Request) {
-	pv := s.basePageView(r, "pricing", "Pricing — ViewThen")
-	s.renderPage(w, "pricing.html", pv, pv.IsAuthenticated)
 }
 
 func (s *Server) handleAboutPage(w http.ResponseWriter, r *http.Request) {

@@ -13,15 +13,16 @@
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body data-page="{{.Page}}">
+  <script src="/static/guide-init.js"></script>
   <div id="spf-progress-bar" aria-hidden="true"></div>
   {{template "masthead" .}}
   <div id="page-container">
     <aside id="guide" aria-label="Guide">
       {{block "guide" .}}{{end}}
+      {{template "footer" .}}
     </aside>
     <main id="content">
       {{block "content" .}}{{end}}
-      {{template "footer" .}}
     </main>
   </div>
   <div id="csv-modal-backdrop" class="modal-backdrop" hidden></div>

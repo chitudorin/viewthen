@@ -66,12 +66,11 @@ func TestPublicPagesAssetsAndEraValidation(t *testing.T) {
 		path     string
 		contains []string
 	}{
-		{"/", []string{"Relive YouTube from", "Sign in with Google", "Classic Science", "2013 Hero &lt;script&gt;alert(&#39;xss&#39;)&lt;/script&gt;", "Not affiliated with YouTube.", "landing-dynamic-columns", "Active in 2013", "1 video in 2013"}},
+		{"/", []string{"Relive YouTube from", ">Sign in</a>", "Classic Science", "2013 Hero &lt;script&gt;alert(&#39;xss&#39;)&lt;/script&gt;", "Not affiliated with YouTube.", "landing-dynamic-columns", "Active in 2013", "1 video in 2013"}},
 		{"/?year=2013", []string{"Trending in 2013", "vid2013_hero", "https://i.ytimg.com/vi/vid2013_hero/mqdefault.jpg", "landing-dynamic-columns", "Active in 2013"}},
 		{"/?year=2012", []string{"Trending in 2012", "2012 Classic Video", "Active in 2012", "1 video in 2012"}},
 		{"/?year=2025", []string{"Trending in 2025", "No trending videos cached for 2025 yet", "Active in 2025", "No channels cached for 2025 yet."}},
-		{"/pricing", []string{"Pricing", "Web subscriptions feed", "Private RSS feed", "$24", "SELF_HOSTED=true"}},
-		{"/about", []string{"About ViewThen", "How Time Projection Works", "subscriptions.csv", "AGPLv3"}},
+		{"/about", []string{"About ViewThen", "How it works", "subscriptions.csv", "AGPLv3"}},
 		{"/privacy", []string{"Privacy Policy", "https://policies.google.com/privacy", "https://www.youtube.com/t/terms"}},
 		{"/terms", []string{"Terms of Service", "AGPLv3", "https://www.youtube.com/t/terms"}},
 	} {
@@ -96,20 +95,50 @@ func TestPublicPagesAssetsAndEraValidation(t *testing.T) {
 				t.Errorf("GET %s missing %q", tc.path, want)
 			}
 		}
-		for _, wantGuide := range []string{"guide-toggle-btn", `id="guide"`, `href="/pricing"`, `href="/about"`, `href="/privacy"`, `href="/terms"`, "SUBSCRIPTIONS"} {
+		for _, wantGuide := range []string{"/static/guide-init.js", "guide-toggle-btn", `id="guide"`, `id="guide-footer"`, `href="/about"`, `href="/privacy"`, `href="/terms"`, "https://www.youtube.com/t/terms", "SUBSCRIPTIONS", "BROWSE YEARS", "js-guide-year", `href="/?year=2013"`} {
 			if !strings.Contains(body, wantGuide) {
 				t.Errorf("GET %s missing %q", tc.path, wantGuide)
 			}
 		}
-		for _, unwanted := range []string{"hero-start-cta", "cat-dot", "BROWSE YEARS", "js-guide-year", "POPULAR CHANNELS", `href="/era/`, `href="#pricing"`, `href="#landing-trending-shelves"`, "subscribers"} {
+		guideStart := strings.Index(body, `<aside id="guide"`)
+		guideEnd := strings.Index(body, `</aside>`)
+		footerPos := strings.Index(body, `id="guide-footer"`)
+		if guideStart == -1 || guideEnd == -1 || footerPos <= guideStart || footerPos >= guideEnd {
+			t.Errorf("GET %s expected id=\"guide-footer\" inside <aside id=\"guide\">", tc.path)
+		}
+		for _, unwanted := range []string{`id="yt-footer"`, `<span class="guide-label">About</span>`, `href="/pricing"`, "hero-start-cta", "cat-dot", "POPULAR CHANNELS", `href="/era/`, `href="#pricing"`, `href="#landing-trending-shelves"`, "subscribers"} {
 			if strings.Contains(body, unwanted) {
 				t.Errorf("GET %s should not contain %q when logged out", tc.path, unwanted)
+			}
+		}
+		if tc.path == "/?year=2012" {
+			if !strings.Contains(body, `class="guide-item js-guide-year is-active" data-year="2012"`) {
+				t.Errorf("GET /?year=2012 expected 2012 year guide link to be active")
+			}
+			if strings.Contains(body, `class="guide-item js-guide-home is-active"`) {
+				t.Errorf("GET /?year=2012 expected Home guide link not to be active")
 			}
 		}
 		if tc.path == "/?year=2025" && strings.Contains(body, "Classic Science") {
 			t.Errorf("GET /?year=2025 should not show 2012/2013 channel Classic Science")
 		}
 		assertNoForbiddenStrings(t, "GET "+tc.path, body)
+	}
+
+	// Verify /pricing has been removed and returns 404.
+	pricingReq := httptest.NewRequest(http.MethodGet, "/pricing", nil)
+	pricingRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(pricingRec, pricingReq)
+	if pricingRec.Code != http.StatusNotFound {
+		t.Fatalf("GET /pricing = %d, want 404", pricingRec.Code)
+	}
+
+	// Verify guide-init.js asset is served cleanly.
+	guideInitReq := httptest.NewRequest(http.MethodGet, "/static/guide-init.js", nil)
+	guideInitRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(guideInitRec, guideInitReq)
+	if guideInitRec.Code != http.StatusOK || !strings.Contains(guideInitRec.Body.String(), "vt_guide_open") {
+		t.Fatalf("GET /static/guide-init.js = (%d, %q), want 200 with vt_guide_open", guideInitRec.Code, guideInitRec.Body.String())
 	}
 
 	// 2. /era and /era/{year} redirect 303 to / or /?year=YYYY; invalid year returns 404.
@@ -269,7 +298,9 @@ func TestAuthenticatedPagesWatchStateSettingsAndSelfHostedPlan(t *testing.T) {
 		"Disc Channel",
 		"guide-toggle-btn",
 		`id="guide"`,
+		`id="guide-footer"`,
 		"My Subscriptions",
+		`<span class="subs-date-inline">Nov 24, 2013</span>`,
 	} {
 		if !strings.Contains(subsBody, want) {
 			t.Errorf("/subscriptions missing %q", want)
@@ -277,6 +308,11 @@ func TestAuthenticatedPagesWatchStateSettingsAndSelfHostedPlan(t *testing.T) {
 	}
 	for _, unwanted := range []string{
 		user.RSSToken,
+		`id="yt-footer"`,
+		"subs-year-select",
+		"guide-import-csv-btn",
+		"dd-open-csv-btn",
+		"masthead-nav-link",
 		"grouped-more-pill",
 		"secondary-col",
 		"RSS &amp; Email",
@@ -361,7 +397,10 @@ func TestAuthenticatedPagesWatchStateSettingsAndSelfHostedPlan(t *testing.T) {
 	if strings.Contains(setGetBody, user.RSSToken) || strings.Contains(setGetBody, "settings-rotate-rss-btn") {
 		t.Fatalf("Free hosted /settings exposed private RSS controls")
 	}
-	for _, unwanted := range []string{"view=home", "Trending", "email-modal-backdrop"} {
+	if !strings.Contains(setGetBody, `id="guide-footer"`) {
+		t.Fatalf("GET /settings missing id=\"guide-footer\"")
+	}
+	for _, unwanted := range []string{`id="yt-footer"`, "masthead-nav-link", "view=home", "Trending", "email-modal-backdrop"} {
 		if strings.Contains(setGetBody, unwanted) {
 			t.Errorf("Free hosted /settings should not contain %q", unwanted)
 		}

@@ -78,10 +78,19 @@
   }
 
   function initGuideToggle() {
+    if (document.body.classList.contains('guide-restoring')) {
+      window.requestAnimationFrame(function () {
+        document.body.classList.remove('guide-restoring');
+      });
+    }
     var btn = document.getElementById('guide-toggle-btn');
     if (!btn) return;
     btn.addEventListener('click', function () {
-      document.body.classList.toggle('guide-open');
+      document.body.classList.remove('guide-restoring');
+      var isOpen = document.body.classList.toggle('guide-open');
+      try {
+        window.localStorage.setItem('vt_guide_open', isOpen ? '1' : '0');
+      } catch (err) {}
     });
   }
 
@@ -141,6 +150,17 @@
       return false;
     }
 
+    function syncGuideActive(year, explicit) {
+      var homeLink = document.querySelector('.js-guide-home');
+      if (homeLink) {
+        homeLink.classList.toggle('is-active', !explicit);
+      }
+      var yearLinks = document.querySelectorAll('.js-guide-year');
+      for (var i = 0; i < yearLinks.length; i++) {
+        yearLinks[i].classList.toggle('is-active', !!explicit && yearLinks[i].getAttribute('data-year') === String(year));
+      }
+    }
+
     function loadYear(year, pushHistory) {
       var targetURL = buildYearURL(year);
       var thisReq = ++reqID;
@@ -174,35 +194,30 @@
     }
 
     sel.addEventListener('change', function () {
+      syncGuideActive(sel.value, true);
       loadYear(sel.value, true);
     });
 
+    document.addEventListener('click', function (e) {
+      if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+      var link = e.target.closest('.js-guide-year');
+      if (!link) return;
+      var year = link.getAttribute('data-year');
+      if (!year || !hasYearOption(year)) return;
+      e.preventDefault();
+      sel.value = year;
+      syncGuideActive(year, true);
+      loadYear(year, true);
+    });
+
     window.addEventListener('popstate', function () {
-      var year = new URLSearchParams(window.location.search).get('year') || initialYear;
+      var qYear = new URLSearchParams(window.location.search).get('year');
+      var explicit = !!qYear;
+      var year = qYear || initialYear;
       if (!hasYearOption(year)) return;
       sel.value = year;
+      syncGuideActive(year, explicit);
       loadYear(year, false);
-    });
-  }
-
-  function initSubsYearSelect() {
-    var sel = document.getElementById('subs-year-select');
-    if (!sel) return;
-    sel.addEventListener('change', function () {
-      var year = parseInt(sel.value, 10);
-      if (!year) return;
-      startSPF();
-      postJSON('/api/preferences/year', { year: year }).then(function (res) {
-        if (!res.ok) {
-          finishSPF();
-          showToast((res.data && res.data.error) || 'Could not update year');
-          return;
-        }
-        window.location.reload();
-      }).catch(function () {
-        finishSPF();
-        showToast('Could not update year');
-      });
     });
   }
 
@@ -640,7 +655,7 @@
         '<div class="vt-csv-list">' + rows + '</div>';
     }
 
-    ['toolbar-import-csv-btn', 'guide-import-csv-btn', 'dd-open-csv-btn'].forEach(function (id) {
+    ['toolbar-import-csv-btn'].forEach(function (id) {
       var el = document.getElementById(id);
       if (el) el.addEventListener('click', openModal);
     });
@@ -749,7 +764,6 @@
     initAccountDropdown();
     initCarousels();
     initLandingYearSelect();
-    initSubsYearSelect();
     initSettingsReplayDate();
     initWatchActions();
     initCopyRSS();

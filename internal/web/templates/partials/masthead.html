@@ -34,8 +34,6 @@
 
     <div class="masthead-right">
       {{if .IsAuthenticated}}
-      <a href="/subscriptions" class="masthead-nav-link">Subscriptions</a>
-      <a href="/settings" class="masthead-nav-link">Settings</a>
       <div class="account-menu-wrap">
         <button type="button" id="account-btn" class="account-avatar-btn" title="Account" aria-label="Account menu">
           <span class="user-avatar-box">
@@ -59,9 +57,6 @@
           {{if .RSSURL}}
           <button type="button" class="dropdown-item" id="dd-copy-rss-btn">Copy private RSS URL</button>
           {{end}}
-          {{if eq .Page "subscriptions"}}
-          <button type="button" class="dropdown-item" id="dd-open-csv-btn">Import subscriptions.csv</button>
-          {{end}}
           <div class="dropdown-divider"></div>
           <form method="post" action="/auth/logout">
             <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
@@ -70,7 +65,7 @@
         </div>
       </div>
       {{else}}
-      <a href="/auth/google" class="yt-btn yt-btn-primary yt-btn-sm">Sign in with Google</a>
+      <a href="/auth/google" class="yt-btn yt-btn-primary yt-btn-sm">Sign in</a>
       {{if .SelfHosted}}
       <a href="/auth/dev-login" class="vt-dev-login-link">Self-hosted sign in</a>
       {{end}}

@@ -346,19 +346,6 @@ a:hover {
   white-space: nowrap;
 }
 
-.masthead-nav-link {
-  font-size: 12px;
-  font-weight: bold;
-  color: #555555;
-  padding: 4px 6px;
-  text-decoration: none;
-}
-
-.masthead-nav-link:hover {
-  color: #167ac6;
-  text-decoration: underline;
-}
-
 .account-menu-wrap {
   position: relative;
 }
@@ -481,6 +468,8 @@ a:hover {
 #guide {
   width: 0;
   flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
   background: #ffffff;
   border-right: none;
   padding: 0;
@@ -496,13 +485,18 @@ a:hover {
 body.guide-open #guide {
   width: 224px;
   border-right: 1px solid #e8e8e8;
-  padding: 10px 0 24px;
+  padding: 10px 0 14px;
   overflow-y: auto;
   opacity: 1;
   pointer-events: auto;
 }
 
+body.guide-restoring #guide {
+  transition: none;
+}
+
 .guide-section {
+  flex-shrink: 0;
   padding: 2px 10px;
 }
 
@@ -526,6 +520,7 @@ body.guide-open #guide {
 }
 
 .guide-divider {
+  flex-shrink: 0;
   height: 1px;
   background: #e2e2e2;
   margin: 8px 10px;
@@ -627,7 +622,7 @@ body.guide-open #guide {
 #content {
   flex: 1;
   min-width: 0;
-  padding: 12px 18px 0;
+  padding: 12px 18px 32px;
   display: flex;
   flex-direction: column;
 }
@@ -1045,24 +1040,6 @@ body.guide-open #guide {
   border-left: 1px solid #e0e0e0;
 }
 
-.subs-year-select {
-  height: 24px;
-  padding: 0 6px;
-  font-size: 13px;
-  font-weight: bold;
-  color: #cc181e;
-  background: linear-gradient(to bottom, #ffffff 0%, #f3f3f3 100%);
-  border: 1px solid #cccccc;
-  border-radius: 2px;
-  cursor: pointer;
-}
-
-.subs-year-select:hover,
-.subs-year-select:focus {
-  border-color: #167ac6;
-  outline: none;
-}
-
 .vt-status-pill {
   display: inline-flex;
   align-items: center;
@@ -1378,69 +1355,6 @@ body.guide-open #guide {
   gap: 6px;
 }
 
-/* ---------- Pricing Section ---------- */
-.pricing-grid {
-  display: grid;
-  grid-template-columns: repeat(2, 1fr);
-  gap: 12px;
-}
-
-.price-card {
-  border: 1px solid #d9d9d9;
-  background: #ffffff;
-  padding: 14px;
-  display: flex;
-  flex-direction: column;
-}
-
-.price-card.is-pro {
-  border-top: 3px solid #167ac6;
-  background: #fcfdff;
-}
-
-.tm-kicker-row {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  margin-bottom: 6px;
-}
-
-.price-amount {
-  font-size: 22px;
-  font-weight: bold;
-  color: #222222;
-  margin: 4px 0 2px;
-}
-
-.price-unit {
-  font-size: 12px;
-  font-weight: normal;
-  color: #666666;
-}
-
-.price-sub {
-  font-size: 11px;
-  color: #666666;
-  margin-bottom: 10px;
-}
-
-.price-list {
-  list-style: none;
-  margin: 0 0 12px;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  font-size: 11px;
-  color: #444444;
-}
-
-.price-list li::before {
-  content: '✓ ';
-  color: #27ae60;
-  font-weight: bold;
-}
-
 /* ---------- Right Sidebar Cards ---------- */
 .side-card {
   padding: 12px 14px;
@@ -1705,36 +1619,44 @@ body.guide-open #guide {
   line-height: 1.55;
 }
 
-/* ---------- Classic 2013 Footer ---------- */
-#yt-footer {
+/* ---------- Sidebar Guide Footer ---------- */
+.guide-footer {
   margin-top: auto;
-  background: #ffffff;
+  flex-shrink: 0;
+  padding: 12px 10px 2px;
+}
+
+.guide-footer-inner {
   border-top: 1px solid #e2e2e2;
-  margin-left: -18px;
-  margin-right: -18px;
-  padding: 16px 28px 22px;
+  padding: 10px 8px 0;
 }
 
-.footer-main {
-  max-width: 1086px;
-  margin: 0 auto;
-}
-
-.footer-links-secondary {
+.guide-footer-links {
   display: flex;
   flex-wrap: wrap;
-  gap: 12px;
-  align-items: center;
+  gap: 4px 10px;
+  margin-bottom: 6px;
 }
 
-.footer-links-secondary a {
+.guide-footer-links a {
   font-size: 11px;
-  color: #666666;
+  font-weight: 600;
+  color: #606060;
+  line-height: 1.4;
+  text-decoration: none;
 }
 
-.footer-copy {
-  font-size: 11px;
+.guide-footer-links a:hover,
+.guide-footer-links a.is-active {
+  color: #222222;
+  text-decoration: underline;
+}
+
+.guide-footer-copy {
+  margin-top: 8px;
+  font-size: 10px;
   color: #888888;
+  line-height: 1.4;
 }
 
 /* ---------- Modals ---------- */
@@ -1909,7 +1831,7 @@ body.guide-open #guide {
     left: 0;
     top: 50px;
     width: 224px;
-    padding: 10px 0 24px;
+    padding: 10px 0 14px;
     border-right: 1px solid #e8e8e8;
     z-index: 250;
     box-shadow: 2px 0 12px rgba(0, 0, 0, 0.22);
@@ -1927,8 +1849,7 @@ body.guide-open #guide {
   }
 
   .hero-grid,
-  .also-grid-3,
-  .pricing-grid {
+  .also-grid-3 {
     grid-template-columns: 1fr;
   }
 
