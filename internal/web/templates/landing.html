@@ -2,35 +2,21 @@
 <div class="guide-section">
   <ul class="guide-list">
     <li>
-      <a href="/" class="guide-item is-active">
-        <span class="guide-icon">
-          <svg viewBox="0 0 16 16" width="15" height="15"><path d="M8 1.5L1 7.5h2v6.5h4v-4h2v4h4V7.5h2L8 1.5z" fill="currentColor"/></svg>
-        </span>
-        <span class="guide-label">Home</span>
+      <a href="/subscriptions" class="guide-item">
+        <span class="guide-label">My Subscriptions</span>
       </a>
     </li>
-  </ul>
-</div>
-<div class="guide-divider"></div>
-<div class="guide-section">
-  <div class="guide-section-header"><span>BROWSE YEARS</span></div>
-  <ul class="guide-list">
-    {{range .Years}}
     <li>
-      <a href="/era/{{.}}" class="guide-item">
-        <span class="guide-icon"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M8 2a6 6 0 100 12A6 6 0 008 2zm.6 2.8v3.4l2.4 1.4-.6 1L7.4 8.9V4.8h1.2z" fill="currentColor"/></svg></span>
-        <span class="guide-label">{{.}}</span>
+      <a href="/settings" class="guide-item">
+        <span class="guide-label">Settings</span>
       </a>
     </li>
-    {{end}}
+    <li>
+      <a href="/?view=home" class="guide-item is-active">
+        <span class="guide-label">Trending</span>
+      </a>
+    </li>
   </ul>
-</div>
-<div class="guide-divider"></div>
-<div class="guide-section">
-  <div class="guide-box">
-    <p>Sign in and bring your subscriptions to replay them from any past year.</p>
-    <a href="/auth/google" class="yt-btn yt-btn-primary yt-btn-sm" style="width:100%">Sign in</a>
-  </div>
 </div>
 {{end}}
 
@@ -53,12 +39,12 @@
 
 <div class="content-columns">
   <section class="primary-col yt-card">
+    <div id="landing-trending-shelves">
     <div class="feed-shelf featured-shelf">
       <div class="shelf-header">
         <div class="shelf-header-left">
           <h2 class="shelf-title">Worldwide Trending &mdash; {{.ProjectedDateLabel}}</h2>
         </div>
-        <a href="/era/{{.SelectedYear}}" class="shelf-more-link">Browse {{.SelectedYear}} &rsaquo;</a>
       </div>
 
       {{if .HeroMain}}
@@ -105,7 +91,6 @@
         <div class="shelf-header-left">
           <h2 class="shelf-title">More from this week in {{.SelectedYear}}</h2>
         </div>
-        <a href="/era/{{.SelectedYear}}" class="shelf-more-link">See all &rsaquo;</a>
       </div>
       <div class="shelf-carousel-wrap">
         <button type="button" class="shelf-nav-btn shelf-nav-prev" aria-label="Scroll left">&lsaquo;</button>
@@ -128,6 +113,7 @@
       </div>
     </div>
     {{end}}
+    </div>
 
     <div class="feed-shelf" id="pricing">
       <div class="shelf-header">

@@ -131,7 +131,7 @@ func NewServer(cfg ServerConfig) *Server {
 	// Public pages & assets
 	appMux.HandleFunc("GET /{$}", s.handleLanding)
 	appMux.HandleFunc("GET /era", s.handleEraQueryRedirect)
-	appMux.HandleFunc("GET /era/{year}", s.handleEraPage)
+	appMux.HandleFunc("GET /era/{year}", s.handleEraRedirect)
 	appMux.HandleFunc("GET /privacy", s.handlePrivacyPage)
 	appMux.HandleFunc("GET /terms", s.handleTermsPage)
 	appMux.Handle("GET /static/", http.StripPrefix("/static/", staticHandler()))
