@@ -1,24 +1,4 @@
-{{define "guide"}}
-<div class="guide-section">
-  <ul class="guide-list">
-    <li>
-      <a href="/subscriptions" class="guide-item">
-        <span class="guide-label">My Subscriptions</span>
-      </a>
-    </li>
-    <li>
-      <a href="/settings" class="guide-item">
-        <span class="guide-label">Settings</span>
-      </a>
-    </li>
-    <li>
-      <a href="/?view=home" class="guide-item is-active">
-        <span class="guide-label">Trending</span>
-      </a>
-    </li>
-  </ul>
-</div>
-{{end}}
+{{define "guide"}}{{template "public_guide" .}}{{end}}
 
 {{define "content"}}
 <section class="yt-card tm-hero-card" aria-label="Choose replay year">
@@ -37,7 +17,7 @@
   </div>
 </section>
 
-<div class="content-columns">
+<div class="content-columns" id="landing-dynamic-columns">
   <section class="primary-col yt-card">
     <div id="landing-trending-shelves">
     <div class="feed-shelf featured-shelf">
@@ -52,7 +32,7 @@
         <article class="hero-main-card">
           <div class="yt-thumb-wrap">
             <a class="yt-thumb-link" href="https://www.youtube.com/watch?v={{.HeroMain.ID}}" target="_blank" rel="noopener">
-              <img src="https://i.ytimg.com/vi/{{.HeroMain.ID}}/mqdefault.jpg" alt="{{.HeroMain.Title}}" />
+              <img src="https://i.ytimg.com/vi/{{.HeroMain.ID}}/mqdefault.jpg" alt="{{.HeroMain.Title}}" referrerpolicy="no-referrer" />
               {{if .HeroMain.DurationText}}<span class="yt-duration">{{.HeroMain.DurationText}}</span>{{end}}
             </a>
           </div>
@@ -66,7 +46,7 @@
           <article class="hero-side-card">
             <div class="yt-thumb-wrap">
               <a class="yt-thumb-link" href="https://www.youtube.com/watch?v={{.ID}}" target="_blank" rel="noopener">
-                <img src="https://i.ytimg.com/vi/{{.ID}}/mqdefault.jpg" alt="{{.Title}}" />
+                <img src="https://i.ytimg.com/vi/{{.ID}}/mqdefault.jpg" alt="{{.Title}}" referrerpolicy="no-referrer" />
                 {{if .DurationText}}<span class="yt-duration">{{.DurationText}}</span>{{end}}
               </a>
             </div>
@@ -99,7 +79,7 @@
           <article class="shelf-video-card">
             <div class="yt-thumb-wrap">
               <a class="yt-thumb-link" href="https://www.youtube.com/watch?v={{.ID}}" target="_blank" rel="noopener">
-                <img src="https://i.ytimg.com/vi/{{.ID}}/mqdefault.jpg" alt="{{.Title}}" />
+                <img src="https://i.ytimg.com/vi/{{.ID}}/mqdefault.jpg" alt="{{.Title}}" referrerpolicy="no-referrer" />
                 {{if .DurationText}}<span class="yt-duration">{{.DurationText}}</span>{{end}}
               </a>
             </div>
@@ -114,50 +94,18 @@
     </div>
     {{end}}
     </div>
-
-    <div class="feed-shelf" id="pricing">
-      <div class="shelf-header">
-        <div class="shelf-header-left">
-          <h2 class="shelf-title">Pricing</h2>
-        </div>
-      </div>
-      <div class="pricing-grid">
-        <div class="price-card">
-          <div class="tm-kicker-row"><span class="yt-badge">Free</span></div>
-          <div class="price-amount">$0</div>
-          <div class="price-sub">Up to 20 channels</div>
-          <ul class="price-list">
-            <li>Web subscriptions feed</li>
-            <li>Private RSS feed</li>
-          </ul>
-          <a href="/auth/google" class="yt-btn yt-btn-default" style="margin-top:auto;">Start free</a>
-        </div>
-
-        <div class="price-card is-pro">
-          <div class="tm-kicker-row"><span class="yt-badge yt-badge-blue">Pro</span></div>
-          <div class="price-amount">$24 <span class="price-unit">/ year</span></div>
-          <div class="price-sub">$2/month, billed annually</div>
-          <ul class="price-list">
-            <li>Up to 500 channels</li>
-            <li>Daily email digest</li>
-            <li>Web subscriptions feed &amp; private RSS</li>
-          </ul>
-          <a href="/auth/google" class="yt-btn yt-btn-primary" style="margin-top:auto;">Get Pro &mdash; $24/year</a>
-        </div>
-      </div>
-    </div>
   </section>
 
-  <aside class="secondary-col" aria-label="Popular Channels">
+  <aside class="secondary-col" aria-label="Active channels in {{.SelectedYear}}">
     <div class="yt-card side-card">
       <div class="side-card-header">
-        <h3>Popular Channels</h3>
+        <h3>Active in {{.SelectedYear}}</h3>
       </div>
-      {{if .PopularChannels}}
+      {{if .ActiveChannels}}
       <ul class="rec-channels-list">
-        {{range .PopularChannels}}
+        {{range .ActiveChannels}}
         <li class="rec-channel-row">
-          {{if .ThumbnailURL}}<img class="rec-channel-avatar" src="{{.ThumbnailURL}}" alt="" loading="lazy" />{{end}}
+          {{if .ThumbnailURL}}<img class="rec-channel-avatar" src="{{.ThumbnailURL}}" alt="" loading="lazy" referrerpolicy="no-referrer" />{{end}}
           <div class="rec-channel-info">
             <a class="rec-channel-name" href="https://www.youtube.com/channel/{{.ID}}" target="_blank" rel="noopener">{{.Title}}</a>
             {{if .MetaText}}<div class="rec-channel-reason">{{.MetaText}}</div>{{end}}
@@ -166,8 +114,16 @@
         {{end}}
       </ul>
       {{else}}
-      <p class="side-sub-note" style="margin:0;">Curated seed channels appear here after prewarming.</p>
+      <p class="side-sub-note" style="margin:0;">No channels cached for {{.SelectedYear}} yet.</p>
       {{end}}
+    </div>
+
+    <div class="yt-card side-card">
+      <div class="side-card-header">
+        <h3>Your Subscriptions</h3>
+      </div>
+      <p class="side-sub-note" style="margin:0 0 10px;">Import your channels to replay uploads chronologically without modern recommendations.</p>
+      <a href="/pricing" class="yt-btn yt-btn-default yt-btn-sm">View pricing</a>
     </div>
   </aside>
 </div>

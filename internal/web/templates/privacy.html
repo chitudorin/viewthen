@@ -1,12 +1,4 @@
-{{define "guide"}}
-<div class="guide-section">
-  <ul class="guide-list">
-    <li><a href="/" class="guide-item"><span class="guide-label">Home</span></a></li>
-    <li><a href="/privacy" class="guide-item is-active"><span class="guide-label">Privacy</span></a></li>
-    <li><a href="/terms" class="guide-item"><span class="guide-label">Terms</span></a></li>
-  </ul>
-</div>
-{{end}}
+{{define "guide"}}{{template "public_guide" .}}{{end}}
 
 {{define "content"}}
 <article class="yt-card vt-page-card vt-legal-doc">
@@ -21,7 +13,7 @@
     <h2>YouTube API Data &amp; 30-Day Cache</h2>
     <p>ViewThen caches public YouTube channel and video metadata via YouTube API Services for up to 30 days on a rolling basis and purges unsubscribed stale channel data automatically.</p>
     <h2>Subscriptions &amp; Private RSS</h2>
-    <p>Uploaded <code>subscriptions.csv</code> files are parsed to extract channel IDs for your subscription list. Each account receives a secret private RSS token; keep your RSS URL private.</p>
+    <p>Uploaded <code>subscriptions.csv</code> files are parsed to extract channel IDs for your subscription list. Pro and self-hosted accounts also receive a secret private RSS token; keep your RSS URL private.</p>
   </div>
 </article>
 {{end}}

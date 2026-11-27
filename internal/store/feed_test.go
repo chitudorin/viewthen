@@ -69,6 +69,41 @@ func TestListPublicTrendingVideosAndSeedChannels(t *testing.T) {
 	if _, err := st.ListPublicTrendingVideos(ctx, timeproj.ProjectedDate{Year: 1999, Month: 11, Day: 25}, 10); err == nil {
 		t.Fatal("expected error for invalid year 1999")
 	}
+
+	// ListActiveChannelsForYear returns only channels with uploads in the target year,
+	// prioritizing projected-window activity and excluding channels with only other-year uploads.
+	if err := st.UpsertVideos(ctx, []Video{
+		{ID: "vid_2014_nonseed", ChannelID: chNonSeed.ID, Title: "Only 2014 Upload", PublishedAt: time.Date(2014, 11, 25, 12, 0, 0, 0, time.UTC), ViewCount: 50000000},
+	}); err != nil {
+		t.Fatalf("UpsertVideos 2014: %v", err)
+	}
+
+	active2013, err := st.ListActiveChannelsForYear(ctx, projected, 10)
+	if err != nil {
+		t.Fatalf("ListActiveChannelsForYear(2013): %v", err)
+	}
+	if len(active2013) != 2 {
+		t.Fatalf("len(active2013) = %d, want 2 (%+v)", len(active2013), active2013)
+	}
+	if active2013[0].ID != ch2.ID || active2013[0].VideoCount != 2 {
+		t.Fatalf("active2013[0] = %+v, want ch2 with 2 videos in 2013", active2013[0])
+	}
+	if active2013[1].ID != ch1.ID || active2013[1].VideoCount != 4 {
+		t.Fatalf("active2013[1] = %+v, want ch1 with 4 videos in 2013", active2013[1])
+	}
+
+	proj2014 := timeproj.ProjectDate(time.Date(2026, 11, 25, 10, 0, 0, 0, time.UTC), time.UTC, 2014)
+	active2014, err := st.ListActiveChannelsForYear(ctx, proj2014, 10)
+	if err != nil {
+		t.Fatalf("ListActiveChannelsForYear(2014): %v", err)
+	}
+	if len(active2014) != 1 || active2014[0].ID != chNonSeed.ID || active2014[0].VideoCount != 1 {
+		t.Fatalf("active2014 = %+v, want only chNonSeed with 1 video", active2014)
+	}
+
+	if _, err := st.ListActiveChannelsForYear(ctx, timeproj.ProjectedDate{Year: 1999, Month: 11, Day: 25}, 10); err == nil {
+		t.Fatal("expected error for invalid year 1999")
+	}
 }
 
 func TestListUserFeedVideos_FiltersWatchLaterCapAndUpdateYear(t *testing.T) {

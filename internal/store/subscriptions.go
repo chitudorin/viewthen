@@ -51,6 +51,11 @@ type IndexingStatus struct {
 	Summary  string `json:"summary"`
 }
 
+// CanUseProFeatures reports whether u has access to Pro features (either via plan or self-hosted mode).
+func CanUseProFeatures(u User, selfHosted bool) bool {
+	return selfHosted || strings.EqualFold(strings.TrimSpace(u.Plan), "pro")
+}
+
 // ChannelCapForUser returns the subscription cap for u (0 means unlimited when selfHosted is true).
 func ChannelCapForUser(u User, selfHosted bool) int {
 	if selfHosted {

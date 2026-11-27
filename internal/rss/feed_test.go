@@ -43,10 +43,17 @@ func TestAtomFeedGenerationAndDecoding(t *testing.T) {
 		users: map[string]store.User{
 			"deadbeef1234": {
 				ID:           42,
-				Plan:         "free",
+				Plan:         "pro",
 				SelectedYear: 2013,
 				Timezone:     "America/New_York",
 				RSSToken:     "deadbeef1234",
+			},
+			"freetoken001": {
+				ID:           43,
+				Plan:         "free",
+				SelectedYear: 2013,
+				Timezone:     "UTC",
+				RSSToken:     "freetoken001",
 			},
 		},
 		videos: []store.FeedVideo{
@@ -175,9 +182,20 @@ func TestAtomFeedGenerationAndDecoding(t *testing.T) {
 		t.Errorf("entry[1].Content.Body missing duration (1:01:05): %s", decoded.Entries[1].Content.Body)
 	}
 
-	// Verify Free 20-channel cap and FeedQuery propagation.
-	if st.lastQuery.UserID != 42 || st.lastQuery.ChannelCap != 20 || st.lastQuery.Filter != "all" || st.lastQuery.Limit != 100 {
-		t.Fatalf("FeedQuery = %+v, want UserID=42 ChannelCap=20 Filter=all Limit=100", st.lastQuery)
+	// Verify Pro 500-channel cap and FeedQuery propagation.
+	if st.lastQuery.UserID != 42 || st.lastQuery.ChannelCap != 500 || st.lastQuery.Filter != "all" || st.lastQuery.Limit != 100 {
+		t.Fatalf("FeedQuery = %+v, want UserID=42 ChannelCap=500 Filter=all Limit=100", st.lastQuery)
+	}
+
+	// Free hosted user is blocked from private RSS with 403 Forbidden and no Set-Cookie.
+	freeReq := httptest.NewRequest(http.MethodGet, "/rss/freetoken001.xml", nil)
+	freeRec := httptest.NewRecorder()
+	mux.ServeHTTP(freeRec, freeReq)
+	if freeRec.Code != http.StatusForbidden {
+		t.Fatalf("Free hosted GET /rss = %d, want 403", freeRec.Code)
+	}
+	if len(freeRec.Result().Cookies()) != 0 {
+		t.Fatalf("Free hosted RSS emitted Set-Cookie: %v", freeRec.Header().Values("Set-Cookie"))
 	}
 }
 
@@ -428,7 +446,7 @@ func TestHandlerPostgresIntegration_CapETagAndRotation(t *testing.T) {
 		t.Fatalf("UpsertVideos: %v", err)
 	}
 
-	// Free plan (SelfHosted=false) caps RSS to first 20 channels.
+	// Free hosted user (SelfHosted=false) is blocked with 403 Forbidden.
 	freeMux := http.NewServeMux()
 	NewHandler(HandlerConfig{
 		Store:      st,
@@ -437,26 +455,17 @@ func TestHandlerPostgresIntegration_CapETagAndRotation(t *testing.T) {
 		Now:        func() time.Time { return fixedNow },
 	}).RegisterRoutes(freeMux)
 
-	req1 := httptest.NewRequest(http.MethodGet, "/rss/"+user.RSSToken+".xml", nil)
-	rec1 := httptest.NewRecorder()
-	freeMux.ServeHTTP(rec1, req1)
-	if rec1.Code != http.StatusOK {
-		t.Fatalf("GET free RSS = %d, want 200", rec1.Code)
+	freeReq := httptest.NewRequest(http.MethodGet, "/rss/"+user.RSSToken+".xml", nil)
+	freeRec := httptest.NewRecorder()
+	freeMux.ServeHTTP(freeRec, freeReq)
+	if freeRec.Code != http.StatusForbidden {
+		t.Fatalf("GET free RSS = %d, want 403", freeRec.Code)
 	}
-	var freeFeed Feed
-	if err := xml.Unmarshal(rec1.Body.Bytes(), &freeFeed); err != nil {
-		t.Fatalf("decode free RSS: %v", err)
-	}
-	if len(freeFeed.Entries) != 20 {
-		t.Fatalf("free RSS entries = %d, want 20", len(freeFeed.Entries))
-	}
-	for _, e := range freeFeed.Entries {
-		if strings.HasSuffix(e.Author.Name, "21") || strings.HasSuffix(e.Author.Name, "25") {
-			t.Fatalf("free RSS included channel beyond 20-cap: %q", e.Author.Name)
-		}
+	if len(freeRec.Result().Cookies()) != 0 {
+		t.Fatalf("403 RSS emitted Set-Cookie: %v", freeRec.Header().Values("Set-Cookie"))
 	}
 
-	// SelfHosted=true includes all 25 channels.
+	// SelfHosted=true includes all 25 channels even for free plan.
 	shMux := http.NewServeMux()
 	NewHandler(HandlerConfig{
 		Store:      st,
@@ -472,10 +481,28 @@ func TestHandlerPostgresIntegration_CapETagAndRotation(t *testing.T) {
 	}
 	var shFeed Feed
 	if err := xml.Unmarshal(shRec.Body.Bytes(), &shFeed); err != nil {
-		t.Fatalf("decode self-hosted RSS: %v", err)
+		t.Fatalf("decode self-hosted Atom XML: %v", err)
 	}
 	if len(shFeed.Entries) != 25 {
 		t.Fatalf("self-hosted RSS entries = %d, want 25", len(shFeed.Entries))
+	}
+
+	// Upgrade user to Pro -> hosted RSS serves 200 OK with all 25 channels, ETag invalidation, and token rotation.
+	if _, err := st.UpdateUserPlan(ctx, user.ID, "pro"); err != nil {
+		t.Fatalf("UpdateUserPlan pro: %v", err)
+	}
+	req1 := httptest.NewRequest(http.MethodGet, "/rss/"+user.RSSToken+".xml", nil)
+	rec1 := httptest.NewRecorder()
+	freeMux.ServeHTTP(rec1, req1)
+	if rec1.Code != http.StatusOK {
+		t.Fatalf("GET pro RSS = %d, want 200", rec1.Code)
+	}
+	var proFeed Feed
+	if err := xml.Unmarshal(rec1.Body.Bytes(), &proFeed); err != nil {
+		t.Fatalf("decode pro RSS: %v", err)
+	}
+	if len(proFeed.Entries) != 25 {
+		t.Fatalf("pro RSS entries = %d, want 25", len(proFeed.Entries))
 	}
 
 	// Inserting a new video in window changes ETag.
@@ -515,5 +542,45 @@ func TestHandlerPostgresIntegration_CapETagAndRotation(t *testing.T) {
 	freeMux.ServeHTTP(newRec, newReq)
 	if newRec.Code != http.StatusOK {
 		t.Fatalf("new token after rotate = %d, want 200", newRec.Code)
+	}
+}
+
+func TestHandlerCustomReplayScheduleWindow(t *testing.T) {
+	fixedNow := time.Date(2026, time.November, 27, 12, 0, 0, 0, time.UTC)
+	start := time.Date(2013, time.June, 15, 0, 0, 0, 0, time.UTC)
+	anchor := time.Date(2026, time.November, 25, 0, 0, 0, 0, time.UTC) // +2 real days => Jun 17, 2013
+	st := &stubStore{
+		users: map[string]store.User{
+			"customtok": {
+				ID:               9,
+				Plan:             "pro",
+				SelectedYear:     2013,
+				Timezone:         "UTC",
+				RSSToken:         "customtok",
+				ReplayStartDate:  &start,
+				ReplayAnchorDate: &anchor,
+			},
+		},
+	}
+
+	h := NewHandler(HandlerConfig{
+		Store:      st,
+		AppBaseURL: "https://viewthen.com",
+		SelfHosted: false,
+		Now:        func() time.Time { return fixedNow },
+	})
+	mux := http.NewServeMux()
+	h.RegisterRoutes(mux)
+
+	req := httptest.NewRequest(http.MethodGet, "/rss/customtok.xml", nil)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /rss/customtok.xml = %d, want 200", rec.Code)
+	}
+	wantStart := time.Date(2013, time.June, 11, 0, 0, 0, 0, time.UTC)
+	wantEnd := time.Date(2013, time.June, 17, 23, 59, 59, 999999999, time.UTC)
+	if !st.lastQuery.StartUTC.Equal(wantStart) || !st.lastQuery.EndUTC.Equal(wantEnd) {
+		t.Fatalf("custom RSS window = (%v, %v), want (%v, %v)", st.lastQuery.StartUTC, st.lastQuery.EndUTC, wantStart, wantEnd)
 	}
 }

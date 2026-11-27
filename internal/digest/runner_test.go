@@ -508,4 +508,56 @@ func TestRunnerIntegration_MailpitAndPostgres(t *testing.T) {
 	if err != nil || proAfterUnsub.DigestEnabled {
 		t.Fatalf("expected proUser digest disabled after POST unsubscribe, got %+v, err=%v", proAfterUnsub, err)
 	}
+
+	// Custom replay start date user receives digest for their custom projected date rather than today's month/day.
+	customEmail := fmt.Sprintf("custom-digest-%d@example.com", runID)
+	t.Cleanup(func() {
+		deleteMailpitMessagesForRecipients(t, mailpitAPI, customEmail)
+	})
+	customUser := createUser(customEmail, "Custom Start Viewer", "pro", "UTC", 7, true)
+	customStart := time.Date(2013, time.June, 15, 0, 0, 0, 0, time.UTC)
+	customAnchor := time.Date(2026, time.November, 24, 0, 0, 0, 0, time.UTC)
+	customUser, err = st.UpdateUserPreferences(ctx, store.UpdateUserPreferencesParams{
+		UserID:           customUser.ID,
+		SelectedYear:     2013,
+		Timezone:         "UTC",
+		DigestEnabled:    true,
+		DigestHour:       7,
+		ReplayStartDate:  &customStart,
+		ReplayAnchorDate: &customAnchor,
+	})
+	if err != nil {
+		t.Fatalf("UpdateUserPreferences customUser: %v", err)
+	}
+	if err := st.SubscribeWithCap(ctx, customUser.ID, sub1, 500); err != nil {
+		t.Fatalf("SubscribeWithCap customUser: %v", err)
+	}
+	if err := st.UpsertVideos(ctx, []store.Video{{
+		ID:              "vidCustomJune15",
+		ChannelID:       sub1,
+		Title:           "Summer 2013 Special",
+		PublishedAt:     time.Date(2013, time.June, 15, 16, 0, 0, 0, time.UTC),
+		DurationSeconds: 240,
+		ViewCount:       75000,
+	}}); err != nil {
+		t.Fatalf("UpsertVideos custom: %v", err)
+	}
+	statsCustom, err := rHosted.RunOnce(ctx)
+	if err != nil {
+		t.Fatalf("RunOnce custom: %v", err)
+	}
+	if statsCustom.Sent != 1 || statsCustom.Failed != 0 {
+		t.Fatalf("statsCustom = %+v, want Sent=1 Failed=0", statsCustom)
+	}
+	customMsgs := fetchMailpitMessagesForRecipient(t, mailpitAPI, customEmail)
+	if len(customMsgs) != 1 {
+		t.Fatalf("customMsgs = %d, want 1", len(customMsgs))
+	}
+	if !strings.Contains(customMsgs[0].Subject, "Summer 2013 Special") {
+		t.Fatalf("custom digest subject = %q, want Summer 2013 Special", customMsgs[0].Subject)
+	}
+	customDetail, _ := fetchMailpitMessageDetail(t, mailpitAPI, customMsgs[0].ID)
+	if !strings.Contains(customDetail.HTML, "Jun 15, 2013") {
+		t.Fatalf("custom digest HTML missing Jun 15, 2013")
+	}
 }

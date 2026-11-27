@@ -2,7 +2,6 @@
 <header id="yt-masthead-container">
   <div id="yt-masthead">
     <div class="masthead-left">
-      {{if .ShowGuide}}
       <button id="guide-toggle-btn" type="button" class="yt-icon-btn" title="Guide" aria-label="Toggle Guide">
         <svg viewBox="0 0 18 14" width="16" height="12" aria-hidden="true">
           <rect y="0" width="18" height="2" fill="currentColor" />
@@ -11,7 +10,6 @@
         </svg>
         <span class="guide-caret"></span>
       </button>
-      {{end}}
 
       <a href="{{if .IsAuthenticated}}/subscriptions{{else}}/{{end}}" class="vt-logo-link" title="ViewThen">
         {{template "logo" .}}
@@ -41,13 +39,13 @@
       <div class="account-menu-wrap">
         <button type="button" id="account-btn" class="account-avatar-btn" title="Account" aria-label="Account menu">
           <span class="user-avatar-box">
-            {{if .User.AvatarURL}}<img src="{{.User.AvatarURL}}" alt="" />{{else}}{{.UserInitial}}{{end}}
+            {{if .User.AvatarURL}}<img src="{{.User.AvatarURL}}" alt="" referrerpolicy="no-referrer" />{{else}}{{.UserInitial}}{{end}}
           </span>
         </button>
         <div id="account-dropdown" class="yt-dropdown" hidden>
           <div class="account-dropdown-head">
             <span class="user-avatar-box user-avatar-lg">
-              {{if .User.AvatarURL}}<img src="{{.User.AvatarURL}}" alt="" />{{else}}{{.UserInitial}}{{end}}
+              {{if .User.AvatarURL}}<img src="{{.User.AvatarURL}}" alt="" referrerpolicy="no-referrer" />{{else}}{{.UserInitial}}{{end}}
             </span>
             <div>
               <div class="account-name">{{.DisplayName}}</div>
@@ -62,10 +60,6 @@
           <button type="button" class="dropdown-item" id="dd-copy-rss-btn">Copy private RSS URL</button>
           {{end}}
           {{if eq .Page "subscriptions"}}
-          <button type="button" class="dropdown-item" id="dd-open-email-btn">
-            <span>Daily email digest</span>
-            <span class="dropdown-meta">{{.DigestHourLabel}}</span>
-          </button>
           <button type="button" class="dropdown-item" id="dd-open-csv-btn">Import subscriptions.csv</button>
           {{end}}
           <div class="dropdown-divider"></div>

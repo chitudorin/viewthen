@@ -79,13 +79,18 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if !store.CanUseProFeatures(user, h.selfHosted) {
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		http.Error(w, "private RSS feeds require a Pro plan", http.StatusForbidden)
+		return
+	}
+
 	now := h.now()
 	loc := timeproj.ParseLocation(user.Timezone)
-	year := int(user.SelectedYear)
-	if !timeproj.ValidYear(year) {
-		year = timeproj.DefaultYear
-	}
-	startUTC, endUTC := timeproj.FeedWindow(now, loc, year)
+	projected := timeproj.ProjectSchedule(now, loc, user.ReplaySchedule())
+	startUTC, endUTC := timeproj.FeedWindowForDate(projected)
 	cap := store.ChannelCapForUser(user, h.selfHosted)
 
 	videos, err := h.store.ListUserFeedVideos(r.Context(), store.FeedQuery{
@@ -103,7 +108,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	xmlBytes, err := BuildAtomFeed(FeedParams{
 		User:     user,
-		Year:     year,
+		Year:     projected.Year,
 		Location: loc,
 		Now:      now,
 		BaseURL:  h.appBaseURL,

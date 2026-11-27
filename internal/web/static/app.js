@@ -155,8 +155,8 @@
       }).then(function (html) {
         if (thisReq !== reqID) return;
         var doc = new DOMParser().parseFromString(html, 'text/html');
-        var nextEl = doc.getElementById('landing-trending-shelves');
-        var currentEl = document.getElementById('landing-trending-shelves');
+        var nextEl = doc.getElementById('landing-dynamic-columns') || doc.getElementById('landing-trending-shelves');
+        var currentEl = document.getElementById('landing-dynamic-columns') || document.getElementById('landing-trending-shelves');
         if (!nextEl || !currentEl) {
           window.location.href = targetURL;
           return;
@@ -649,109 +649,6 @@
     });
   }
 
-  function initDigestPreviewModal() {
-    var backdrop = document.getElementById('email-modal-backdrop');
-    if (!backdrop) return;
-
-    function closeModal() {
-      backdrop.hidden = true;
-      backdrop.innerHTML = '';
-    }
-
-    function setSampleStatus(msg, isError) {
-      var box = document.getElementById('digest-sample-status');
-      if (!box) return;
-      box.textContent = msg;
-      box.className = isError ? 'vt-notice vt-notice-warn' : 'vt-notice';
-      box.hidden = !msg;
-    }
-
-    function bindModalEvents() {
-      backdrop.querySelectorAll('.js-close-email').forEach(function (btn) {
-        btn.addEventListener('click', closeModal);
-      });
-
-      var sendBtn = document.getElementById('digest-send-sample-btn');
-      if (sendBtn) {
-        sendBtn.addEventListener('click', function () {
-          sendBtn.disabled = true;
-          setSampleStatus('', false);
-          postJSON('/digest/sample', {}).then(function (res) {
-            sendBtn.disabled = false;
-            if (!res.ok) {
-              var errMsg = (res.data && res.data.error) || 'Could not send sample digest.';
-              setSampleStatus(errMsg, true);
-              showToast(errMsg);
-              return;
-            }
-            var count = res.data && typeof res.data.video_count === 'number' ? res.data.video_count : 0;
-            var okMsg = count > 0 ? ('Sample digest sent (' + count + ' videos).') : 'Sample digest sent.';
-            setSampleStatus(okMsg, false);
-            showToast('Sample digest sent');
-          }).catch(function () {
-            sendBtn.disabled = false;
-            setSampleStatus('Failed to send sample digest.', true);
-            showToast('Failed to send sample digest');
-          });
-        });
-      }
-    }
-
-    function openModal() {
-      var dd = document.getElementById('account-dropdown');
-      if (dd && !dd.hidden) {
-        dd.hidden = true;
-      }
-
-      backdrop.innerHTML =
-        '<div class="vt-modal" role="dialog" aria-modal="true" aria-label="Daily digest preview">' +
-          '<div class="vt-modal-head"><h2>Daily Email Digest Preview</h2>' +
-          '<button type="button" class="yt-btn yt-btn-default yt-btn-sm js-close-email" aria-label="Close">&times;</button></div>' +
-          '<div class="vt-modal-body"><p class="yt-meta-line" style="margin:0;">Loading 2013 digest preview...</p></div>' +
-          '<div class="vt-modal-foot"><button type="button" class="yt-btn yt-btn-default js-close-email">Close</button></div>' +
-        '</div>';
-      backdrop.hidden = false;
-      bindModalEvents();
-
-      fetch('/digest/preview?modal=1', {
-        credentials: 'same-origin',
-        headers: { 'Accept': 'text/html' }
-      }).then(function (resp) {
-        if (!resp.ok) {
-          throw new Error('Failed to load preview');
-        }
-        return resp.text();
-      }).then(function (html) {
-        if (backdrop.hidden) return;
-        backdrop.innerHTML = html;
-        bindModalEvents();
-      }).catch(function () {
-        if (backdrop.hidden) return;
-        var body = backdrop.querySelector('.vt-modal-body');
-        if (body) {
-          body.innerHTML = '<div class="vt-notice vt-notice-warn">Could not load digest preview.</div>';
-        }
-      });
-    }
-
-    backdrop.addEventListener('click', function (e) {
-      if (e.target === backdrop) {
-        closeModal();
-      }
-    });
-
-    document.addEventListener('keydown', function (e) {
-      if (e.key === 'Escape' && !backdrop.hidden) {
-        closeModal();
-      }
-    });
-
-    ['side-preview-email-btn', 'guide-email-digest-btn', 'dd-open-email-btn'].forEach(function (id) {
-      var el = document.getElementById(id);
-      if (el) el.addEventListener('click', openModal);
-    });
-  }
-
   function initStatusPolling() {
     var pill = document.getElementById('subs-indexing-pill');
     if (!pill || pill.getAttribute('data-needs-poll') !== 'true') return;
@@ -797,6 +694,55 @@
     });
   }
 
+  function initSettingsReplayDate() {
+    var radios = document.querySelectorAll('input[name="replay_date_mode"]');
+    var box = document.getElementById('settings-custom-date-fields');
+    var monthSel = document.getElementById('settings-start-month');
+    var daySel = document.getElementById('settings-start-day');
+    var yearSel = document.getElementById('settings-year');
+    if (!radios.length || !box || !monthSel || !daySel) return;
+
+    function daysInMonth(year, month) {
+      return new Date(Date.UTC(year, month, 0)).getUTCDate();
+    }
+
+    function syncDayOptions() {
+      var year = parseInt((yearSel && yearSel.value) || '2013', 10) || 2013;
+      var month = parseInt(monthSel.value, 10) || 1;
+      var maxDays = daysInMonth(year, month);
+      var currentDay = parseInt(daySel.value, 10) || 1;
+      var clampedDay = currentDay > maxDays ? maxDays : currentDay;
+      for (var i = 0; i < daySel.options.length; i++) {
+        var optDay = parseInt(daySel.options[i].value, 10);
+        var invalid = optDay > maxDays;
+        daySel.options[i].disabled = invalid;
+        daySel.options[i].hidden = invalid;
+      }
+      if (currentDay > maxDays) {
+        daySel.value = String(clampedDay);
+      }
+    }
+
+    function syncMode() {
+      var isCustom = false;
+      radios.forEach(function (r) {
+        if (r.checked && r.value === 'custom') isCustom = true;
+      });
+      box.classList.toggle('is-disabled', !isCustom);
+      monthSel.disabled = !isCustom;
+      daySel.disabled = !isCustom;
+    }
+
+    radios.forEach(function (r) {
+      r.addEventListener('change', syncMode);
+    });
+    monthSel.addEventListener('change', syncDayOptions);
+    if (yearSel) yearSel.addEventListener('change', syncDayOptions);
+
+    syncDayOptions();
+    syncMode();
+  }
+
   document.addEventListener('DOMContentLoaded', function () {
     initSPFNavigation();
     initGuideToggle();
@@ -804,13 +750,13 @@
     initCarousels();
     initLandingYearSelect();
     initSubsYearSelect();
+    initSettingsReplayDate();
     initWatchActions();
     initCopyRSS();
     initRotateRSS();
     initSubscribeAndSwap();
     initUnsubscribeButtons();
     initCSVModal();
-    initDigestPreviewModal();
     initStatusPolling();
   });
 })();

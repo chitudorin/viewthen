@@ -66,10 +66,12 @@ func TestPublicPagesAssetsAndEraValidation(t *testing.T) {
 		path     string
 		contains []string
 	}{
-		{"/", []string{"Relive YouTube from", "Sign in with Google", "Classic Science", "2013 Hero &lt;script&gt;alert(&#39;xss&#39;)&lt;/script&gt;", "Not affiliated with YouTube.", "landing-trending-shelves"}},
-		{"/?year=2013", []string{"Trending in 2013", "vid2013_hero", "https://i.ytimg.com/vi/vid2013_hero/mqdefault.jpg", "landing-trending-shelves"}},
-		{"/?year=2012", []string{"Trending in 2012", "2012 Classic Video", "landing-trending-shelves"}},
-		{"/?year=2025", []string{"Trending in 2025", "No trending videos cached for 2025 yet", "landing-trending-shelves"}},
+		{"/", []string{"Relive YouTube from", "Sign in with Google", "Classic Science", "2013 Hero &lt;script&gt;alert(&#39;xss&#39;)&lt;/script&gt;", "Not affiliated with YouTube.", "landing-dynamic-columns", "Active in 2013", "1 video in 2013"}},
+		{"/?year=2013", []string{"Trending in 2013", "vid2013_hero", "https://i.ytimg.com/vi/vid2013_hero/mqdefault.jpg", "landing-dynamic-columns", "Active in 2013"}},
+		{"/?year=2012", []string{"Trending in 2012", "2012 Classic Video", "Active in 2012", "1 video in 2012"}},
+		{"/?year=2025", []string{"Trending in 2025", "No trending videos cached for 2025 yet", "Active in 2025", "No channels cached for 2025 yet."}},
+		{"/pricing", []string{"Pricing", "Web subscriptions feed", "Private RSS feed", "$24", "SELF_HOSTED=true"}},
+		{"/about", []string{"About ViewThen", "How Time Projection Works", "subscriptions.csv", "AGPLv3"}},
 		{"/privacy", []string{"Privacy Policy", "https://policies.google.com/privacy", "https://www.youtube.com/t/terms"}},
 		{"/terms", []string{"Terms of Service", "AGPLv3", "https://www.youtube.com/t/terms"}},
 	} {
@@ -94,10 +96,18 @@ func TestPublicPagesAssetsAndEraValidation(t *testing.T) {
 				t.Errorf("GET %s missing %q", tc.path, want)
 			}
 		}
-		for _, unwanted := range []string{"guide-toggle-btn", `id="guide"`, "hero-start-cta", "cat-dot", "BROWSE YEARS", `href="/era/`} {
+		for _, wantGuide := range []string{"guide-toggle-btn", `id="guide"`, `href="/pricing"`, `href="/about"`, `href="/privacy"`, `href="/terms"`, "SUBSCRIPTIONS"} {
+			if !strings.Contains(body, wantGuide) {
+				t.Errorf("GET %s missing %q", tc.path, wantGuide)
+			}
+		}
+		for _, unwanted := range []string{"hero-start-cta", "cat-dot", "BROWSE YEARS", "js-guide-year", "POPULAR CHANNELS", `href="/era/`, `href="#pricing"`, `href="#landing-trending-shelves"`, "subscribers"} {
 			if strings.Contains(body, unwanted) {
 				t.Errorf("GET %s should not contain %q when logged out", tc.path, unwanted)
 			}
+		}
+		if tc.path == "/?year=2025" && strings.Contains(body, "Classic Science") {
+			t.Errorf("GET /?year=2025 should not show 2012/2013 channel Classic Science")
 		}
 		assertNoForbiddenStrings(t, "GET "+tc.path, body)
 	}
@@ -210,38 +220,15 @@ func TestAuthenticatedPagesWatchStateSettingsAndSelfHostedPlan(t *testing.T) {
 
 	user, sessCookie, csrfCookie, csrfToken := createAuthenticatedSession(t, srv, st, "viewer@example.com", "free", 2013)
 
-	// Logged-in GET / redirects 303 to /subscriptions; /?view=home renders 200 OK.
-	homeRedirReq := httptest.NewRequest(http.MethodGet, "/", nil)
-	homeRedirReq.AddCookie(sessCookie)
-	homeRedirRec := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(homeRedirRec, homeRedirReq)
-	if homeRedirRec.Code != http.StatusSeeOther || homeRedirRec.Header().Get("Location") != "/subscriptions" {
-		t.Fatalf("logged-in GET / = (%d, %q), want (303, /subscriptions)", homeRedirRec.Code, homeRedirRec.Header().Get("Location"))
-	}
-
-	homeViewReq := httptest.NewRequest(http.MethodGet, "/?view=home", nil)
-	homeViewReq.AddCookie(sessCookie)
-	homeViewRec := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(homeViewRec, homeViewReq)
-	if homeViewRec.Code != http.StatusOK {
-		t.Fatalf("logged-in GET /?view=home = %d, want 200", homeViewRec.Code)
-	}
-	homeViewBody := homeViewRec.Body.String()
-	for _, want := range []string{"guide-toggle-btn", `id="guide"`, "My Subscriptions"} {
-		if !strings.Contains(homeViewBody, want) {
-			t.Errorf("logged-in GET /?view=home missing %q", want)
+	// Logged-in GET /, /?view=home, and /era/2012 all redirect 303 to /subscriptions (no trending for logged-in users).
+	for _, p := range []string{"/", "/?view=home", "/era/2012"} {
+		authRedirReq := httptest.NewRequest(http.MethodGet, p, nil)
+		authRedirReq.AddCookie(sessCookie)
+		authRedirRec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(authRedirRec, authRedirReq)
+		if authRedirRec.Code != http.StatusSeeOther || authRedirRec.Header().Get("Location") != "/subscriptions" {
+			t.Fatalf("logged-in GET %s = (%d, %q), want (303, /subscriptions)", p, authRedirRec.Code, authRedirRec.Header().Get("Location"))
 		}
-	}
-	if strings.Contains(homeViewBody, "BROWSE YEARS") {
-		t.Errorf("logged-in GET /?view=home should not contain BROWSE YEARS")
-	}
-
-	authEraReq := httptest.NewRequest(http.MethodGet, "/era/2012", nil)
-	authEraReq.AddCookie(sessCookie)
-	authEraRec := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(authEraRec, authEraReq)
-	if authEraRec.Code != http.StatusSeeOther || authEraRec.Header().Get("Location") != "/?view=home&year=2012" {
-		t.Fatalf("logged-in GET /era/2012 = (%d, %q), want (303, /?view=home&year=2012)", authEraRec.Code, authEraRec.Header().Get("Location"))
 	}
 
 	// Seed a subscribed channel with 2 uploads (today & yesterday) and 1 discovery channel.
@@ -264,7 +251,7 @@ func TestAuthenticatedPagesWatchStateSettingsAndSelfHostedPlan(t *testing.T) {
 		t.Fatalf("UpsertVideos: %v", err)
 	}
 
-	// GET /subscriptions shows chronological groups, escaped title, discovery shelf, RSS URL, and NO "+ N more" pill.
+	// GET /subscriptions shows chronological groups, escaped title, discovery shelf, and NO unavailable right-sidebar cards, email preview UI, or Trending link for Free hosted user.
 	subsReq := httptest.NewRequest(http.MethodGet, "/subscriptions", nil)
 	subsReq.AddCookie(sessCookie)
 	subsRec := httptest.NewRecorder()
@@ -280,14 +267,31 @@ func TestAuthenticatedPagesWatchStateSettingsAndSelfHostedPlan(t *testing.T) {
 		"Sub &lt;Channel&gt;",
 		"Also uploaded on Nov 24, 2013",
 		"Disc Channel",
-		"https://viewthen.com/rss/" + user.RSSToken + ".xml",
+		"guide-toggle-btn",
+		`id="guide"`,
+		"My Subscriptions",
 	} {
 		if !strings.Contains(subsBody, want) {
 			t.Errorf("/subscriptions missing %q", want)
 		}
 	}
-	if strings.Contains(subsBody, "grouped-more-pill") {
-		t.Fatal("/subscriptions contains forbidden grouped-more-pill")
+	for _, unwanted := range []string{
+		user.RSSToken,
+		"grouped-more-pill",
+		"secondary-col",
+		"RSS &amp; Email",
+		"Private RSS feed",
+		"Daily email digest",
+		"side-preview-email-btn",
+		"guide-email-digest-btn",
+		"dd-open-email-btn",
+		"email-modal-backdrop",
+		"view=home",
+		"Trending",
+	} {
+		if strings.Contains(subsBody, unwanted) {
+			t.Errorf("Free hosted /subscriptions should not contain %q", unwanted)
+		}
 	}
 	assertNoForbiddenStrings(t, "GET /subscriptions", subsBody)
 
@@ -345,7 +349,7 @@ func TestAuthenticatedPagesWatchStateSettingsAndSelfHostedPlan(t *testing.T) {
 		t.Fatalf("POST /api/preferences/year = (%d, %s)", yrRec.Code, yrRec.Body.String())
 	}
 
-	// GET /settings renders 200 OK; POST /settings saves timezone & year (free user cannot enable digest).
+	// GET /settings renders 200 OK; Free hosted user does NOT see private RSS token and cannot rotate RSS.
 	setGetReq := httptest.NewRequest(http.MethodGet, "/settings", nil)
 	setGetReq.AddCookie(sessCookie)
 	setGetRec := httptest.NewRecorder()
@@ -353,7 +357,31 @@ func TestAuthenticatedPagesWatchStateSettingsAndSelfHostedPlan(t *testing.T) {
 	if setGetRec.Code != http.StatusOK {
 		t.Fatalf("GET /settings = %d, want 200", setGetRec.Code)
 	}
-	assertNoForbiddenStrings(t, "GET /settings", setGetRec.Body.String())
+	setGetBody := setGetRec.Body.String()
+	if strings.Contains(setGetBody, user.RSSToken) || strings.Contains(setGetBody, "settings-rotate-rss-btn") {
+		t.Fatalf("Free hosted /settings exposed private RSS controls")
+	}
+	for _, unwanted := range []string{"view=home", "Trending", "email-modal-backdrop"} {
+		if strings.Contains(setGetBody, unwanted) {
+			t.Errorf("Free hosted /settings should not contain %q", unwanted)
+		}
+	}
+	if !strings.Contains(setGetBody, "Private RSS feed is a Pro feature") {
+		t.Fatalf("Free hosted /settings missing Pro RSS feature message")
+	}
+	assertNoForbiddenStrings(t, "GET /settings", setGetBody)
+
+	rotFreeReq := httptest.NewRequest(http.MethodPost, "/settings/rss/rotate", strings.NewReader("{}"))
+	rotFreeReq.Header.Set("Content-Type", "application/json")
+	rotFreeReq.Header.Set("Accept", "application/json")
+	rotFreeReq.Header.Set("X-CSRF-Token", csrfToken)
+	rotFreeReq.AddCookie(sessCookie)
+	rotFreeReq.AddCookie(csrfCookie)
+	rotFreeRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rotFreeRec, rotFreeReq)
+	if rotFreeRec.Code != http.StatusForbidden {
+		t.Fatalf("Free hosted POST /settings/rss/rotate = %d, want 403", rotFreeRec.Code)
+	}
 
 	form := url.Values{
 		"csrf_token":     {csrfToken},
@@ -377,6 +405,125 @@ func TestAuthenticatedPagesWatchStateSettingsAndSelfHostedPlan(t *testing.T) {
 	}
 	if updatedUser.SelectedYear != 2014 || updatedUser.Timezone != "America/New_York" || updatedUser.DigestEnabled {
 		t.Fatalf("updatedUser = %+v, want year=2014 tz=America/New_York digest_enabled=false", updatedUser)
+	}
+
+	// Custom replay start date: save June 15, 2013 -> shifts /subscriptions date, rejects invalid Feb 30, preserves anchor when unchanged, and clears cleanly back to realtime.
+	customForm := url.Values{
+		"csrf_token":         {csrfToken},
+		"selected_year":      {"2013"},
+		"timezone":           {"UTC"},
+		"replay_date_mode":   {"custom"},
+		"replay_start_month": {"6"},
+		"replay_start_day":   {"15"},
+	}
+	customPostReq := httptest.NewRequest(http.MethodPost, "/settings", strings.NewReader(customForm.Encode()))
+	customPostReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	customPostReq.AddCookie(sessCookie)
+	customPostReq.AddCookie(csrfCookie)
+	customPostRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(customPostRec, customPostReq)
+	if customPostRec.Code != http.StatusSeeOther || customPostRec.Header().Get("Location") != "/settings?saved=1" {
+		t.Fatalf("custom POST /settings = (%d, %q), want (303, /settings?saved=1)", customPostRec.Code, customPostRec.Header().Get("Location"))
+	}
+	customUser, err := st.GetUserByID(ctx, user.ID)
+	if err != nil {
+		t.Fatalf("GetUserByID custom: %v", err)
+	}
+	if customUser.ReplayStartDate == nil || customUser.ReplayStartDate.Month() != time.June || customUser.ReplayStartDate.Day() != 15 || customUser.ReplayStartDate.Year() != 2013 {
+		t.Fatalf("ReplayStartDate = %v, want 2013-06-15", customUser.ReplayStartDate)
+	}
+	origAnchor := *customUser.ReplayAnchorDate
+	if err := st.UpsertVideos(ctx, []store.Video{{
+		ID:          "sub_june15",
+		ChannelID:   subCh,
+		Title:       "June 15 Classic",
+		PublishedAt: time.Date(2013, 6, 15, 14, 0, 0, 0, time.UTC),
+	}}); err != nil {
+		t.Fatalf("UpsertVideos june15: %v", err)
+	}
+	customSubsReq := httptest.NewRequest(http.MethodGet, "/subscriptions", nil)
+	customSubsReq.AddCookie(sessCookie)
+	customSubsRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(customSubsRec, customSubsReq)
+	if customSubsRec.Code != http.StatusOK || !strings.Contains(customSubsRec.Body.String(), "Today — Jun 15, 2013") || !strings.Contains(customSubsRec.Body.String(), "June 15 Classic") {
+		t.Fatalf("custom /subscriptions missing Jun 15, 2013 video/heading")
+	}
+
+	// Re-saving unchanged start date preserves ReplayAnchorDate even if wall clock were earlier/different.
+	if _, err := st.Pool().Exec(ctx, `UPDATE users SET replay_anchor_date = '2026-11-20' WHERE id = $1`, user.ID); err != nil {
+		t.Fatalf("set anchor date: %v", err)
+	}
+	resaveReq := httptest.NewRequest(http.MethodPost, "/settings", strings.NewReader(customForm.Encode()))
+	resaveReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	resaveReq.AddCookie(sessCookie)
+	resaveReq.AddCookie(csrfCookie)
+	resaveRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(resaveRec, resaveReq)
+	if resaveRec.Code != http.StatusSeeOther || resaveRec.Header().Get("Location") != "/settings?saved=1" {
+		t.Fatalf("resave POST /settings = (%d, %q)", resaveRec.Code, resaveRec.Header().Get("Location"))
+	}
+	preservedUser, err := st.GetUserByID(ctx, user.ID)
+	if err != nil || preservedUser.ReplayAnchorDate == nil || !preservedUser.ReplayAnchorDate.Equal(time.Date(2026, 11, 20, 0, 0, 0, 0, time.UTC)) {
+		t.Fatalf("ReplayAnchorDate = %v (orig=%v), want preserved 2026-11-20", preservedUser.ReplayAnchorDate, origAnchor)
+	}
+
+	// Invalid Feb 30 returns /settings?error=...
+	badDateForm := url.Values{
+		"csrf_token":         {csrfToken},
+		"selected_year":      {"2013"},
+		"timezone":           {"UTC"},
+		"replay_date_mode":   {"custom"},
+		"replay_start_month": {"2"},
+		"replay_start_day":   {"30"},
+	}
+	badDateReq := httptest.NewRequest(http.MethodPost, "/settings", strings.NewReader(badDateForm.Encode()))
+	badDateReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	badDateReq.AddCookie(sessCookie)
+	badDateReq.AddCookie(csrfCookie)
+	badDateRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(badDateRec, badDateReq)
+	if badDateRec.Code != http.StatusSeeOther || !strings.HasPrefix(badDateRec.Header().Get("Location"), "/settings?error=") {
+		t.Fatalf("badDate POST /settings = (%d, %q), want 303 /settings?error=...", badDateRec.Code, badDateRec.Header().Get("Location"))
+	}
+
+	// Switching back to realtime clears custom dates.
+	rtForm := url.Values{
+		"csrf_token":       {csrfToken},
+		"selected_year":    {"2014"},
+		"timezone":         {"America/New_York"},
+		"replay_date_mode": {"realtime"},
+	}
+	rtReq := httptest.NewRequest(http.MethodPost, "/settings", strings.NewReader(rtForm.Encode()))
+	rtReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	rtReq.AddCookie(sessCookie)
+	rtReq.AddCookie(csrfCookie)
+	rtRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rtRec, rtReq)
+	if rtRec.Code != http.StatusSeeOther || rtRec.Header().Get("Location") != "/settings?saved=1" {
+		t.Fatalf("realtime POST /settings = (%d, %q)", rtRec.Code, rtRec.Header().Get("Location"))
+	}
+	clearedUser, err := st.GetUserByID(ctx, user.ID)
+	if err != nil || clearedUser.ReplayStartDate != nil || clearedUser.ReplayAnchorDate != nil {
+		t.Fatalf("expected cleared custom dates, got %+v", clearedUser)
+	}
+
+	// Upgrading to Pro reveals RSS URL and digest Settings link on /subscriptions without email preview UI.
+	proUser, err := st.UpdateUserPlan(ctx, user.ID, "pro")
+	if err != nil {
+		t.Fatalf("UpdateUserPlan pro: %v", err)
+	}
+	proSubsReq := httptest.NewRequest(http.MethodGet, "/subscriptions", nil)
+	proSubsReq.AddCookie(sessCookie)
+	proSubsRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(proSubsRec, proSubsReq)
+	proSubsBody := proSubsRec.Body.String()
+	if proSubsRec.Code != http.StatusOK || !strings.Contains(proSubsBody, "secondary-col") || !strings.Contains(proSubsBody, "https://viewthen.com/rss/"+proUser.RSSToken+".xml") {
+		t.Fatalf("Pro /subscriptions missing secondary-col or RSS URL")
+	}
+	for _, unwanted := range []string{"side-preview-email-btn", "guide-email-digest-btn", "dd-open-email-btn", "email-modal-backdrop"} {
+		if strings.Contains(proSubsBody, unwanted) {
+			t.Errorf("Pro /subscriptions should not contain %q", unwanted)
+		}
 	}
 
 	// SelfHosted=false: authenticated POST /settings/plan must return 404.

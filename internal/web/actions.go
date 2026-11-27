@@ -138,8 +138,31 @@ func (s *Server) handleUpdateYear(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	updated, err := s.feedStore.UpdateUserYear(r.Context(), user.ID, int16(req.Year))
-	if err != nil {
+	var updated store.User
+	var updErr error
+	if user.ReplayStartDate != nil && user.ReplayAnchorDate != nil {
+		loc := timeproj.ParseLocation(user.Timezone)
+		projected := timeproj.ProjectSchedule(now, loc, user.ReplaySchedule())
+		day := projected.Day
+		if maxDay := timeproj.DaysInMonth(req.Year, projected.Month); day > maxDay {
+			day = maxDay
+		}
+		newStart := time.Date(req.Year, projected.Month, day, 0, 0, 0, 0, time.UTC)
+		localNow := now.In(loc)
+		newAnchor := time.Date(localNow.Year(), localNow.Month(), localNow.Day(), 0, 0, 0, 0, time.UTC)
+		updated, updErr = s.feedStore.UpdateUserPreferences(r.Context(), store.UpdateUserPreferencesParams{
+			UserID:           user.ID,
+			SelectedYear:     int16(req.Year),
+			Timezone:         user.Timezone,
+			DigestEnabled:    user.DigestEnabled,
+			DigestHour:       user.DigestHour,
+			ReplayStartDate:  &newStart,
+			ReplayAnchorDate: &newAnchor,
+		})
+	} else {
+		updated, updErr = s.feedStore.UpdateUserYear(r.Context(), user.ID, int16(req.Year))
+	}
+	if updErr != nil {
 		writeJSONError(w, http.StatusInternalServerError, "failed to update selected year")
 		return
 	}
@@ -186,7 +209,7 @@ func (s *Server) handleSettingsSave(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	canUseDigest := s.selfHosted || strings.EqualFold(strings.TrimSpace(user.Plan), "pro")
+	canUseDigest := store.CanUseProFeatures(user, s.selfHosted)
 	digestEnabled := false
 	digestHour := user.DigestHour
 	if canUseDigest {
@@ -202,12 +225,40 @@ func (s *Server) handleSettingsSave(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	var replayStartDate, replayAnchorDate *time.Time
+	replayMode := strings.ToLower(strings.TrimSpace(r.PostFormValue("replay_date_mode")))
+	if replayMode == "custom" {
+		month, mErr := strconv.Atoi(strings.TrimSpace(r.PostFormValue("replay_start_month")))
+		day, dErr := strconv.Atoi(strings.TrimSpace(r.PostFormValue("replay_start_day")))
+		maxDay := timeproj.DaysInMonth(year, time.Month(month))
+		if mErr != nil || dErr != nil || month < 1 || month > 12 || day < 1 || day > maxDay {
+			http.Redirect(w, r, "/settings?error="+url.QueryEscape("Invalid start date for the selected year and month."), http.StatusSeeOther)
+			return
+		}
+		start := time.Date(year, time.Month(month), day, 0, 0, 0, 0, time.UTC)
+		var anchor time.Time
+		if user.ReplayStartDate != nil && user.ReplayAnchorDate != nil &&
+			user.ReplayStartDate.Year() == start.Year() &&
+			user.ReplayStartDate.Month() == start.Month() &&
+			user.ReplayStartDate.Day() == start.Day() {
+			anchor = *user.ReplayAnchorDate
+		} else {
+			loc := timeproj.ParseLocation(tz)
+			localNow := now.In(loc)
+			anchor = time.Date(localNow.Year(), localNow.Month(), localNow.Day(), 0, 0, 0, 0, time.UTC)
+		}
+		replayStartDate = &start
+		replayAnchorDate = &anchor
+	}
+
 	if _, err := s.feedStore.UpdateUserPreferences(r.Context(), store.UpdateUserPreferencesParams{
-		UserID:        user.ID,
-		SelectedYear:  int16(year),
-		Timezone:      tz,
-		DigestEnabled: digestEnabled,
-		DigestHour:    digestHour,
+		UserID:           user.ID,
+		SelectedYear:     int16(year),
+		Timezone:         tz,
+		DigestEnabled:    digestEnabled,
+		DigestHour:       digestHour,
+		ReplayStartDate:  replayStartDate,
+		ReplayAnchorDate: replayAnchorDate,
 	}); err != nil {
 		http.Error(w, "failed to save settings", http.StatusInternalServerError)
 		return
@@ -261,6 +312,14 @@ func (s *Server) handleRotateRSSToken(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		http.Redirect(w, r, "/", http.StatusSeeOther)
+		return
+	}
+	if !store.CanUseProFeatures(user, s.selfHosted) {
+		if wantsJSON {
+			writeJSONError(w, http.StatusForbidden, "private RSS feeds require a Pro plan")
+			return
+		}
+		http.Redirect(w, r, "/settings?error="+url.QueryEscape("Private RSS feeds require a Pro plan."), http.StatusSeeOther)
 		return
 	}
 	if s.feedStore == nil {

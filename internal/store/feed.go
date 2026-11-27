@@ -31,6 +31,15 @@ type FeedVideo struct {
 	InWatchLater        bool
 }
 
+// YearChannel summarizes a channel's cached activity within a target year.
+type YearChannel struct {
+	ID           string
+	Title        string
+	ThumbnailURL string
+	VideoCount   int
+	TopViewCount int64
+}
+
 // FeedQuery configures ListUserFeedVideos.
 type FeedQuery struct {
 	UserID      int64
@@ -160,6 +169,69 @@ func (s *Store) ListPublicTrendingVideos(ctx context.Context, projected timeproj
 			return nil, err
 		}
 		out = append(out, fv)
+	}
+	return out, rows.Err()
+}
+
+// ListActiveChannelsForYear returns channels with cached uploads in projected's year,
+// prioritizing channels active in projected's 7-day window and ordered by peak views and video count.
+func (s *Store) ListActiveChannelsForYear(ctx context.Context, projected timeproj.ProjectedDate, limit int) ([]YearChannel, error) {
+	if projected.Year < timeproj.MinYear || projected.Year > timeproj.MaxYear() {
+		return nil, fmt.Errorf("list active channels for year: invalid year %d", projected.Year)
+	}
+	if limit <= 0 {
+		limit = 8
+	}
+
+	localBase := projected.LocalDate
+	if localBase.IsZero() {
+		month := projected.Month
+		if month < time.January || month > time.December {
+			month = time.January
+		}
+		day := projected.Day
+		if day < 1 || day > 31 {
+			day = 1
+		}
+		localBase = time.Date(projected.Year, month, day, 0, 0, 0, 0, time.UTC)
+	}
+	winStart := localBase.AddDate(0, 0, -6).UTC()
+	winEnd := projected.EndUTC.UTC()
+	if winEnd.IsZero() {
+		winEnd = time.Date(localBase.Year(), localBase.Month(), localBase.Day(), 23, 59, 59, 999999999, time.UTC)
+	}
+
+	rows, err := s.pool.Query(ctx, `
+		SELECT
+			c.id,
+			c.title,
+			c.thumbnail_url,
+			COUNT(v.id)::int AS year_video_count,
+			COALESCE(MAX(v.view_count), 0) AS top_view_count
+		FROM channels c
+		JOIN videos v ON v.channel_id = c.id
+		WHERE v.published_year = $1
+		GROUP BY c.id, c.title, c.thumbnail_url
+		ORDER BY
+			BOOL_OR(v.published_at >= $2 AND v.published_at <= $3) DESC,
+			BOOL_OR(v.is_trending_pick) DESC,
+			COALESCE(MAX(v.view_count), 0) DESC,
+			COUNT(v.id) DESC,
+			c.id ASC
+		LIMIT $4
+	`, int16(projected.Year), winStart, winEnd, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []YearChannel
+	for rows.Next() {
+		var yc YearChannel
+		if err := rows.Scan(&yc.ID, &yc.Title, &yc.ThumbnailURL, &yc.VideoCount, &yc.TopViewCount); err != nil {
+			return nil, err
+		}
+		out = append(out, yc)
 	}
 	return out, rows.Err()
 }

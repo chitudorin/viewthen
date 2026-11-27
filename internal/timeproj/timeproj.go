@@ -32,6 +32,22 @@ type Bucket struct {
 	Label string
 }
 
+// ReplaySchedule holds either a target year following the real-world month/day
+// or a custom start date anchored to the real-world calendar date when set.
+type ReplaySchedule struct {
+	TargetYear int
+	StartDate  *time.Time
+	AnchorDate *time.Time
+}
+
+// DaysInMonth returns the number of calendar days in month for year.
+func DaysInMonth(year int, month time.Month) int {
+	if month < time.January || month > time.December {
+		return 0
+	}
+	return time.Date(year, month+1, 0, 0, 0, 0, 0, time.UTC).Day()
+}
+
 // MaxYearFor returns the latest supported target year for now (now.UTC().Year() - 1,
 // floored at MinYear).
 func MaxYearFor(now time.Time) int {
@@ -123,11 +139,47 @@ func ProjectDate(now time.Time, loc *time.Location, targetYear int) ProjectedDat
 		day = 28
 	}
 
-	localStart := time.Date(targetYear, month, day, 0, 0, 0, 0, loc)
-	localEnd := time.Date(targetYear, month, day, 23, 59, 59, 999999999, loc)
+	return newProjectedDate(targetYear, month, day, loc)
+}
+
+// ProjectSchedule projects now onto either a custom anchored replay schedule or,
+// when sched.StartDate or sched.AnchorDate is nil, today's month/day in sched.TargetYear.
+func ProjectSchedule(now time.Time, loc *time.Location, sched ReplaySchedule) ProjectedDate {
+	if loc == nil {
+		loc = time.UTC
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	if sched.StartDate == nil || sched.AnchorDate == nil {
+		return ProjectDate(now, loc, sched.TargetYear)
+	}
+
+	localNow := now.In(loc)
+	realDay := time.Date(localNow.Year(), localNow.Month(), localNow.Day(), 0, 0, 0, 0, time.UTC)
+	anchorDay := time.Date(sched.AnchorDate.Year(), sched.AnchorDate.Month(), sched.AnchorDate.Day(), 0, 0, 0, 0, time.UTC)
+	elapsedDays := int(realDay.Sub(anchorDay) / (24 * time.Hour))
+
+	startDay := time.Date(sched.StartDate.Year(), sched.StartDate.Month(), sched.StartDate.Day(), 0, 0, 0, 0, time.UTC)
+	projectedDay := startDay.AddDate(0, 0, elapsedDays)
+
+	minDate := time.Date(MinYear, time.January, 1, 0, 0, 0, 0, time.UTC)
+	maxDate := time.Date(MaxYearFor(now), time.December, 31, 0, 0, 0, 0, time.UTC)
+	if projectedDay.Before(minDate) {
+		projectedDay = minDate
+	} else if projectedDay.After(maxDate) {
+		projectedDay = maxDate
+	}
+
+	return newProjectedDate(projectedDay.Year(), projectedDay.Month(), projectedDay.Day(), loc)
+}
+
+func newProjectedDate(year int, month time.Month, day int, loc *time.Location) ProjectedDate {
+	localStart := time.Date(year, month, day, 0, 0, 0, 0, loc)
+	localEnd := time.Date(year, month, day, 23, 59, 59, 999999999, loc)
 
 	return ProjectedDate{
-		Year:          targetYear,
+		Year:          year,
 		Month:         month,
 		Day:           day,
 		DateLabel:     localStart.Format("Jan 2, 2006"),
@@ -138,21 +190,24 @@ func ProjectDate(now time.Time, loc *time.Location, targetYear int) ProjectedDat
 	}
 }
 
-// FeedWindow returns the 7-day rolling UTC window ending on projectedToday:
-// from (projectedToday - 6 days) 00:00:00 in loc through projectedToday 23:59:59.999999999 in loc.
-func FeedWindow(now time.Time, loc *time.Location, targetYear int) (startUTC, endUTC time.Time) {
-	today := ProjectDate(now, loc, targetYear)
+// FeedWindowForDate returns the 7-day rolling UTC window ending on today.
+func FeedWindowForDate(today ProjectedDate) (startUTC, endUTC time.Time) {
 	startLocal := today.LocalDate.AddDate(0, 0, -6)
 	return startLocal.UTC(), today.EndUTC
 }
 
-// BucketForTime classifies videoPubAt into "today", "yesterday", or "earlier"
-// relative to the projected date of now in loc and targetYear.
-func BucketForTime(videoPubAt, now time.Time, loc *time.Location, targetYear int) Bucket {
+// FeedWindow returns the 7-day rolling UTC window ending on projectedToday:
+// from (projectedToday - 6 days) 00:00:00 in loc through projectedToday 23:59:59.999999999 in loc.
+func FeedWindow(now time.Time, loc *time.Location, targetYear int) (startUTC, endUTC time.Time) {
+	return FeedWindowForDate(ProjectDate(now, loc, targetYear))
+}
+
+// BucketForProjectedDate classifies videoPubAt into "today", "yesterday", or "earlier"
+// relative to today in loc.
+func BucketForProjectedDate(videoPubAt time.Time, today ProjectedDate, loc *time.Location) Bucket {
 	if loc == nil {
 		loc = time.UTC
 	}
-	today := ProjectDate(now, loc, targetYear)
 	yesterday := today.LocalDate.AddDate(0, 0, -1)
 
 	vidLocal := videoPubAt.In(loc)
@@ -174,6 +229,15 @@ func BucketForTime(videoPubAt, now time.Time, loc *time.Location, targetYear int
 		Key:   "earlier",
 		Label: "Earlier this week",
 	}
+}
+
+// BucketForTime classifies videoPubAt into "today", "yesterday", or "earlier"
+// relative to the projected date of now in loc and targetYear.
+func BucketForTime(videoPubAt, now time.Time, loc *time.Location, targetYear int) Bucket {
+	if loc == nil {
+		loc = time.UTC
+	}
+	return BucketForProjectedDate(videoPubAt, ProjectDate(now, loc, targetYear), loc)
 }
 
 func isLeapYear(year int) bool {

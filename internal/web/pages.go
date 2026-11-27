@@ -19,7 +19,7 @@ import (
 // FeedStore defines the store queries required by SSR pages and interactive endpoints.
 type FeedStore interface {
 	ListPublicTrendingVideos(ctx context.Context, projected timeproj.ProjectedDate, limit int) ([]store.FeedVideo, error)
-	ListPopularSeedChannels(ctx context.Context, limit int) ([]store.Channel, error)
+	ListActiveChannelsForYear(ctx context.Context, projected timeproj.ProjectedDate, limit int) ([]store.YearChannel, error)
 	ListUserFeedVideos(ctx context.Context, q store.FeedQuery) ([]store.FeedVideo, error)
 	CountUserWatchLater(ctx context.Context, userID int64) (int, error)
 	ListUserSubscriptions(ctx context.Context, userID int64) ([]store.Channel, error)
@@ -55,7 +55,6 @@ type pageView struct {
 	Page            string
 	CSRFToken       string
 	IsAuthenticated bool
-	ShowGuide       bool
 	User            store.User
 	DisplayName     string
 	UserInitial     string
@@ -68,6 +67,7 @@ type pageView struct {
 	ActiveChannelID string
 	ViewMode        string
 	RSSURL          string
+	CanUseRSS       bool
 	DigestHourLabel string
 	Years           []int
 }
@@ -124,7 +124,7 @@ type landingData struct {
 	HeroMain           *videoCardView
 	HeroSide           []videoCardView
 	CarouselVideos     []videoCardView
-	PopularChannels    []popularChannelView
+	ActiveChannels     []popularChannelView
 }
 
 type subscriptionsData struct {
@@ -150,19 +150,31 @@ type subscriptionsData struct {
 	GridViewHref       string
 }
 
+type monthOption struct {
+	Number int
+	Name   string
+}
+
 type settingsData struct {
 	pageView
-	Saved           bool
-	ErrorMsg        string
-	SelectedYear    int
-	Timezones       []string
-	CurrentTimezone string
-	DigestEnabled   bool
-	DigestHour      int16
-	Hours           []int
-	CanUseDigest    bool
-	Subscriptions   []subChannelView
-	ChannelCap      int
+	Saved              bool
+	ErrorMsg           string
+	SelectedYear       int
+	ReplayDateMode     string
+	ReplayStartMonth   int
+	ReplayStartDay     int
+	ProjectedDateLabel string
+	ReplayStartLabel   string
+	Months             []monthOption
+	Days               []int
+	Timezones          []string
+	CurrentTimezone    string
+	DigestEnabled      bool
+	DigestHour         int16
+	Hours              []int
+	CanUseDigest       bool
+	Subscriptions      []subChannelView
+	ChannelCap         int
 }
 
 func (s *Server) basePageView(r *http.Request, page, title string) pageView {
@@ -180,7 +192,6 @@ func (s *Server) basePageView(r *http.Request, page, title string) pageView {
 	}
 
 	pv.IsAuthenticated = true
-	pv.ShowGuide = true
 	pv.User = user
 	pv.DisplayName = strings.TrimSpace(user.DisplayName)
 	if pv.DisplayName == "" {
@@ -197,7 +208,8 @@ func (s *Server) basePageView(r *http.Request, page, title string) pageView {
 	} else {
 		pv.PlanLabel = "Free"
 	}
-	if user.RSSToken != "" {
+	pv.CanUseRSS = store.CanUseProFeatures(user, s.selfHosted)
+	if pv.CanUseRSS && user.RSSToken != "" {
 		base := strings.TrimRight(s.appBaseURL, "/")
 		pv.RSSURL = base + "/rss/" + url.PathEscape(user.RSSToken) + ".xml"
 	}
@@ -227,7 +239,7 @@ func (s *Server) renderPage(w http.ResponseWriter, name string, data any, cacheP
 }
 
 func (s *Server) handleLanding(w http.ResponseWriter, r *http.Request) {
-	if _, ok := auth.UserFromContext(r.Context()); ok && r.URL.Query().Get("view") != "home" {
+	if _, ok := auth.UserFromContext(r.Context()); ok {
 		http.Redirect(w, r, "/subscriptions", http.StatusSeeOther)
 		return
 	}
@@ -255,7 +267,7 @@ func (s *Server) handleLanding(w http.ResponseWriter, r *http.Request) {
 	var heroMain *videoCardView
 	var heroSide []videoCardView
 	var carousel []videoCardView
-	var popular []popularChannelView
+	var activeChannels []popularChannelView
 
 	if s.feedStore != nil {
 		videos, err := s.feedStore.ListPublicTrendingVideos(r.Context(), projected, 16)
@@ -279,12 +291,12 @@ func (s *Server) handleLanding(w http.ResponseWriter, r *http.Request) {
 			carousel = cards[5:]
 		}
 
-		seeds, err := s.feedStore.ListPopularSeedChannels(r.Context(), 8)
+		yearChannels, err := s.feedStore.ListActiveChannelsForYear(r.Context(), projected, 8)
 		if err != nil {
 			http.Error(w, "failed to load channels", http.StatusInternalServerError)
 			return
 		}
-		popular = toPopularChannels(seeds)
+		activeChannels = toActiveChannels(yearChannels, year)
 	}
 
 	data := landingData{
@@ -294,14 +306,14 @@ func (s *Server) handleLanding(w http.ResponseWriter, r *http.Request) {
 		HeroMain:           heroMain,
 		HeroSide:           heroSide,
 		CarouselVideos:     carousel,
-		PopularChannels:    popular,
+		ActiveChannels:     activeChannels,
 	}
 	s.renderPage(w, "landing.html", data, pv.IsAuthenticated)
 }
 
 func (s *Server) landingYearURL(r *http.Request, year int) string {
 	if _, ok := auth.UserFromContext(r.Context()); ok {
-		return fmt.Sprintf("/?view=home&year=%d", year)
+		return "/subscriptions"
 	}
 	return fmt.Sprintf("/?year=%d", year)
 }
@@ -311,7 +323,7 @@ func (s *Server) handleEraQueryRedirect(w http.ResponseWriter, r *http.Request) 
 	if raw == "" {
 		target := "/"
 		if _, ok := auth.UserFromContext(r.Context()); ok {
-			target = "/?view=home"
+			target = "/subscriptions"
 		}
 		http.Redirect(w, r, target, http.StatusSeeOther)
 		return
@@ -355,15 +367,11 @@ func (s *Server) handleSubscriptionsPage(w http.ResponseWriter, r *http.Request)
 	channelFilter := strings.TrimSpace(r.URL.Query().Get("channel"))
 	searchQuery := strings.TrimSpace(r.URL.Query().Get("q"))
 
-	selectedYear := int(user.SelectedYear)
-	if !timeproj.ValidYear(selectedYear) {
-		selectedYear = timeproj.DefaultYear
-	}
-
 	loc := timeproj.ParseLocation(user.Timezone)
 	now := s.now()
-	projected := timeproj.ProjectDate(now, loc, selectedYear)
-	startUTC, endUTC := timeproj.FeedWindow(now, loc, selectedYear)
+	projected := timeproj.ProjectSchedule(now, loc, user.ReplaySchedule())
+	startUTC, endUTC := timeproj.FeedWindowForDate(projected)
+	selectedYear := projected.Year
 
 	var subs []store.Channel
 	var indexStatus store.IndexingStatus
@@ -433,7 +441,7 @@ func (s *Server) handleSubscriptionsPage(w http.ResponseWriter, r *http.Request)
 		activeChannelName = channelFilter
 	}
 
-	groups := groupFeedVideos(feedVideos, filter, now, loc, selectedYear, searchQuery, viewMode)
+	groups := groupFeedVideos(feedVideos, filter, projected, loc, searchQuery, viewMode)
 
 	discViews := make([]discoveryCardView, len(recs))
 	for i, rec := range recs {
@@ -455,7 +463,7 @@ func (s *Server) handleSubscriptionsPage(w http.ResponseWriter, r *http.Request)
 	pv.ActiveChannelID = channelFilter
 	pv.ViewMode = viewMode
 
-	canUseDigest := s.selfHosted || pv.IsPro
+	canUseDigest := store.CanUseProFeatures(user, s.selfHosted)
 	digestStatus := "Off"
 	if !canUseDigest {
 		digestStatus = "Pro plan"
@@ -539,6 +547,14 @@ func (s *Server) handleSettingsPage(w http.ResponseWriter, r *http.Request) {
 	for i := 0; i < 24; i++ {
 		hours[i] = i
 	}
+	months := make([]monthOption, 12)
+	for m := 1; m <= 12; m++ {
+		months[m-1] = monthOption{Number: m, Name: time.Month(m).String()}
+	}
+	days := make([]int, 31)
+	for d := 1; d <= 31; d++ {
+		days[d-1] = d
+	}
 
 	pv := s.basePageView(r, "settings", "Settings — ViewThen")
 	selectedYear := int(user.SelectedYear)
@@ -546,21 +562,53 @@ func (s *Server) handleSettingsPage(w http.ResponseWriter, r *http.Request) {
 		selectedYear = timeproj.DefaultYear
 	}
 
+	loc := timeproj.ParseLocation(currentTZ)
+	now := s.now()
+	projected := timeproj.ProjectSchedule(now, loc, user.ReplaySchedule())
+	localNow := now.In(loc)
+	replayDateMode := "realtime"
+	startMonth := int(localNow.Month())
+	startDay := localNow.Day()
+	replayStartLabel := ""
+	if user.ReplayStartDate != nil && user.ReplayAnchorDate != nil {
+		replayDateMode = "custom"
+		startMonth = int(user.ReplayStartDate.Month())
+		startDay = user.ReplayStartDate.Day()
+		replayStartLabel = user.ReplayStartDate.Format("Jan 2, 2006")
+	}
+
 	data := settingsData{
-		pageView:        pv,
-		Saved:           r.URL.Query().Get("saved") == "1",
-		ErrorMsg:        strings.TrimSpace(r.URL.Query().Get("error")),
-		SelectedYear:    selectedYear,
-		Timezones:       tzList,
-		CurrentTimezone: currentTZ,
-		DigestEnabled:   user.DigestEnabled,
-		DigestHour:      user.DigestHour,
-		Hours:           hours,
-		CanUseDigest:    s.selfHosted || pv.IsPro,
-		Subscriptions:   subViews,
-		ChannelCap:      store.ChannelCapForUser(user, s.selfHosted),
+		pageView:           pv,
+		Saved:              r.URL.Query().Get("saved") == "1",
+		ErrorMsg:           strings.TrimSpace(r.URL.Query().Get("error")),
+		SelectedYear:       selectedYear,
+		ReplayDateMode:     replayDateMode,
+		ReplayStartMonth:   startMonth,
+		ReplayStartDay:     startDay,
+		ProjectedDateLabel: projected.DateLabel,
+		ReplayStartLabel:   replayStartLabel,
+		Months:             months,
+		Days:               days,
+		Timezones:          tzList,
+		CurrentTimezone:    currentTZ,
+		DigestEnabled:      user.DigestEnabled,
+		DigestHour:         user.DigestHour,
+		Hours:              hours,
+		CanUseDigest:       store.CanUseProFeatures(user, s.selfHosted),
+		Subscriptions:      subViews,
+		ChannelCap:         store.ChannelCapForUser(user, s.selfHosted),
 	}
 	s.renderPage(w, "settings.html", data, true)
+}
+
+func (s *Server) handlePricingPage(w http.ResponseWriter, r *http.Request) {
+	pv := s.basePageView(r, "pricing", "Pricing — ViewThen")
+	s.renderPage(w, "pricing.html", pv, pv.IsAuthenticated)
+}
+
+func (s *Server) handleAboutPage(w http.ResponseWriter, r *http.Request) {
+	pv := s.basePageView(r, "about", "About — ViewThen")
+	s.renderPage(w, "about.html", pv, pv.IsAuthenticated)
 }
 
 func (s *Server) handlePrivacyPage(w http.ResponseWriter, r *http.Request) {
@@ -587,7 +635,7 @@ func (s *Server) handleStaticFile(path, contentType string) http.HandlerFunc {
 	}
 }
 
-func groupFeedVideos(videos []store.FeedVideo, filter string, now time.Time, loc *time.Location, targetYear int, searchQuery, viewMode string) []feedGroupView {
+func groupFeedVideos(videos []store.FeedVideo, filter string, projected timeproj.ProjectedDate, loc *time.Location, searchQuery, viewMode string) []feedGroupView {
 	if len(videos) == 0 {
 		return nil
 	}
@@ -602,7 +650,7 @@ func groupFeedVideos(videos []store.FeedVideo, filter string, now time.Time, loc
 	idxByKey := make(map[string]int, 3)
 
 	for _, v := range videos {
-		bucket := timeproj.BucketForTime(v.PublishedAt, now, loc, targetYear)
+		bucket := timeproj.BucketForProjectedDate(v.PublishedAt, projected, loc)
 		card := toVideoCard(v, buildSubsURL(filter, v.ChannelID, searchQuery, viewMode))
 		if idx, ok := idxByKey[bucket.Key]; ok {
 			groups[idx].Videos = append(groups[idx].Videos, card)
@@ -653,7 +701,7 @@ func toVideoCard(v store.FeedVideo, channelHref string) videoCardView {
 	}
 }
 
-func toPopularChannels(channels []store.Channel) []popularChannelView {
+func toActiveChannels(channels []store.YearChannel, year int) []popularChannelView {
 	out := make([]popularChannelView, len(channels))
 	for i, c := range channels {
 		title := c.Title
@@ -661,8 +709,10 @@ func toPopularChannels(channels []store.Channel) []popularChannelView {
 			title = c.ID
 		}
 		meta := ""
-		if c.SubscriberCount > 0 {
-			meta = formatCompactCount(c.SubscriberCount) + " subscribers"
+		if c.VideoCount == 1 {
+			meta = fmt.Sprintf("1 video in %d", year)
+		} else if c.VideoCount > 1 {
+			meta = fmt.Sprintf("%d videos in %d", c.VideoCount, year)
 		}
 		out[i] = popularChannelView{
 			ID:           c.ID,

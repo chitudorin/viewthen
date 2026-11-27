@@ -130,6 +130,8 @@ func NewServer(cfg ServerConfig) *Server {
 
 	// Public pages & assets
 	appMux.HandleFunc("GET /{$}", s.handleLanding)
+	appMux.HandleFunc("GET /pricing", s.handlePricingPage)
+	appMux.HandleFunc("GET /about", s.handleAboutPage)
 	appMux.HandleFunc("GET /era", s.handleEraQueryRedirect)
 	appMux.HandleFunc("GET /era/{year}", s.handleEraRedirect)
 	appMux.HandleFunc("GET /privacy", s.handlePrivacyPage)
