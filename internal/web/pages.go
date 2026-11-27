@@ -68,10 +68,13 @@ type pageView struct {
 	ViewMode        string
 	RSSURL          string
 	CanUseRSS       bool
-	DigestHourLabel string
-	Years           []int
-	SelectedYear    int
-	ExplicitYear    bool
+	DigestHourLabel   string
+	Years             []int
+	SelectedYear      int
+	ExplicitYear      bool
+	WatchLaterCount   int
+	WatchLaterTabHref string
+	Subscriptions     []subChannelView
 }
 
 type videoCardView struct {
@@ -135,8 +138,6 @@ type subscriptionsData struct {
 	AllReady           bool
 	NeedsPoll          bool
 	StatusSummary      string
-	WatchLaterCount    int
-	Subscriptions      []subChannelView
 	ActiveChannelName  string
 	FeedGroups         []feedGroupView
 	Discovery          []discoveryCardView
@@ -145,7 +146,6 @@ type subscriptionsData struct {
 	ClearChannelHref   string
 	AllTabHref         string
 	UnwatchedTabHref   string
-	WatchLaterTabHref  string
 	ListViewHref       string
 	GridViewHref       string
 }
@@ -172,7 +172,6 @@ type settingsData struct {
 	DigestHour         int16
 	Hours              []int
 	CanUseDigest       bool
-	Subscriptions      []subChannelView
 	ChannelCap         int
 }
 
@@ -463,6 +462,9 @@ func (s *Server) handleSubscriptionsPage(w http.ResponseWriter, r *http.Request)
 	pv.ActiveFilter = filter
 	pv.ActiveChannelID = channelFilter
 	pv.ViewMode = viewMode
+	pv.WatchLaterCount = watchLaterCount
+	pv.Subscriptions = subViews
+	pv.WatchLaterTabHref = buildSubsURL("watch-later", channelFilter, searchQuery, viewMode)
 
 	canUseDigest := store.CanUseProFeatures(user, s.selfHosted)
 	digestStatus := "Off"
@@ -482,8 +484,6 @@ func (s *Server) handleSubscriptionsPage(w http.ResponseWriter, r *http.Request)
 		AllReady:           allReady,
 		NeedsPoll:          needsPoll,
 		StatusSummary:      indexStatus.Summary,
-		WatchLaterCount:    watchLaterCount,
-		Subscriptions:      subViews,
 		ActiveChannelName:  activeChannelName,
 		FeedGroups:         groups,
 		Discovery:          discViews,
@@ -492,7 +492,6 @@ func (s *Server) handleSubscriptionsPage(w http.ResponseWriter, r *http.Request)
 		ClearChannelHref:   buildSubsURL(filter, "", searchQuery, viewMode),
 		AllTabHref:         buildSubsURL("all", channelFilter, searchQuery, viewMode),
 		UnwatchedTabHref:   buildSubsURL("unwatched", channelFilter, searchQuery, viewMode),
-		WatchLaterTabHref:  buildSubsURL("watch-later", channelFilter, searchQuery, viewMode),
 		ListViewHref:       buildSubsURL(filter, channelFilter, searchQuery, "list"),
 		GridViewHref:       buildSubsURL(filter, channelFilter, searchQuery, "grid"),
 	}
@@ -562,6 +561,13 @@ func (s *Server) handleSettingsPage(w http.ResponseWriter, r *http.Request) {
 		selectedYear = timeproj.DefaultYear
 	}
 	pv.SelectedYear = selectedYear
+	pv.Subscriptions = subViews
+	pv.WatchLaterTabHref = "/subscriptions?filter=watch-later"
+	if s.feedStore != nil {
+		if count, err := s.feedStore.CountUserWatchLater(r.Context(), user.ID); err == nil {
+			pv.WatchLaterCount = count
+		}
+	}
 
 	loc := timeproj.ParseLocation(currentTZ)
 	now := s.now()
@@ -595,24 +601,54 @@ func (s *Server) handleSettingsPage(w http.ResponseWriter, r *http.Request) {
 		DigestHour:         user.DigestHour,
 		Hours:              hours,
 		CanUseDigest:       store.CanUseProFeatures(user, s.selfHosted),
-		Subscriptions:      subViews,
 		ChannelCap:         store.ChannelCapForUser(user, s.selfHosted),
 	}
 	s.renderPage(w, "settings.html", data, true)
 }
 
+func (s *Server) populateAuthGuide(ctx context.Context, pv *pageView) {
+	if !pv.IsAuthenticated {
+		return
+	}
+	if pv.WatchLaterTabHref == "" {
+		pv.WatchLaterTabHref = "/subscriptions?filter=watch-later"
+	}
+	if s.feedStore == nil {
+		return
+	}
+	if count, err := s.feedStore.CountUserWatchLater(ctx, pv.User.ID); err == nil {
+		pv.WatchLaterCount = count
+	}
+	if subs, err := s.feedStore.ListUserSubscriptions(ctx, pv.User.ID); err == nil {
+		subViews := make([]subChannelView, len(subs))
+		for i, c := range subs {
+			subViews[i] = subChannelView{
+				ID:           c.ID,
+				Title:        c.Title,
+				ThumbnailURL: c.ThumbnailURL,
+				IndexStatus:  c.IndexStatus,
+				FilterHref:   buildSubsURL("all", c.ID, "", "list"),
+			}
+		}
+		pv.Subscriptions = subViews
+	}
+}
+
 func (s *Server) handleAboutPage(w http.ResponseWriter, r *http.Request) {
 	pv := s.basePageView(r, "about", "About — ViewThen")
+	s.populateAuthGuide(r.Context(), &pv)
 	s.renderPage(w, "about.html", pv, pv.IsAuthenticated)
 }
 
 func (s *Server) handlePrivacyPage(w http.ResponseWriter, r *http.Request) {
 	pv := s.basePageView(r, "privacy", "Privacy Policy — ViewThen")
+	s.populateAuthGuide(r.Context(), &pv)
 	s.renderPage(w, "privacy.html", pv, pv.IsAuthenticated)
 }
 
 func (s *Server) handleTermsPage(w http.ResponseWriter, r *http.Request) {
 	pv := s.basePageView(r, "terms", "Terms of Service — ViewThen")
+	s.populateAuthGuide(r.Context(), &pv)
 	s.renderPage(w, "terms.html", pv, pv.IsAuthenticated)
 }
 

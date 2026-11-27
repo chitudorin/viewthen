@@ -1,0 +1,42 @@
+{{define "auth_guide"}}
+<div class="guide-section">
+  <ul class="guide-list">
+    <li>
+      <a href="/subscriptions" class="guide-item{{if and (eq .Page "subscriptions") (ne .ActiveFilter "watch-later") (eq .ActiveChannelID "")}} is-active{{end}}">
+        <span class="guide-icon">
+          <svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path d="M2 3h12v1.5H2V3zm1.5-2h9v1.2h-9V1zM1 5.5h14v9H1v-9zm5.5 2.2v4.6l4-2.3-4-2.3z" fill="currentColor"/></svg>
+        </span>
+        <span class="guide-label">My Subscriptions</span>
+      </a>
+    </li>
+    <li>
+      <a href="{{.WatchLaterTabHref}}" class="guide-item{{if and (eq .Page "subscriptions") (eq .ActiveFilter "watch-later")}} is-active{{end}}">
+        <span class="guide-icon">
+          <svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path d="M8 1.5a6.5 6.5 0 100 13 6.5 6.5 0 000-13zm.7 3.2v3.6l2.6 1.5-.7 1.1L7.3 9V4.7h1.4z" fill="currentColor"/></svg>
+        </span>
+        <span class="guide-label">Watch Later</span>
+        <span class="guide-count" id="guide-wl-count">{{if gt .WatchLaterCount 0}}{{.WatchLaterCount}}{{end}}</span>
+      </a>
+    </li>
+  </ul>
+</div>
+
+<div class="guide-divider"></div>
+
+<div class="guide-section">
+  <div class="guide-section-header">
+    <span>SUBSCRIPTIONS</span>
+    <span class="guide-section-meta">{{len .Subscriptions}}</span>
+  </div>
+  <ul class="guide-list">
+    {{range .Subscriptions}}
+    <li>
+      <a href="{{.FilterHref}}" class="guide-item{{if .IsActive}} is-active{{end}}">
+        {{if .ThumbnailURL}}<img class="guide-avatar" src="{{.ThumbnailURL}}" alt="" loading="lazy" referrerpolicy="no-referrer" />{{end}}
+        <span class="guide-label">{{if .Title}}{{.Title}}{{else}}{{.ID}}{{end}}</span>
+      </a>
+    </li>
+    {{end}}
+  </ul>
+</div>
+{{end}}

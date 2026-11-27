@@ -1,19 +1,4 @@
-{{define "guide"}}
-<div class="guide-section">
-  <ul class="guide-list">
-    <li>
-      <a href="/subscriptions" class="guide-item">
-        <span class="guide-label">My Subscriptions</span>
-      </a>
-    </li>
-    <li>
-      <a href="/settings" class="guide-item is-active">
-        <span class="guide-label">Settings</span>
-      </a>
-    </li>
-  </ul>
-</div>
-{{end}}
+{{define "guide"}}{{template "auth_guide" .}}{{end}}
 
 {{define "content"}}
 <section class="yt-card vt-page-card">

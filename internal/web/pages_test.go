@@ -400,7 +400,12 @@ func TestAuthenticatedPagesWatchStateSettingsAndSelfHostedPlan(t *testing.T) {
 	if !strings.Contains(setGetBody, `id="guide-footer"`) {
 		t.Fatalf("GET /settings missing id=\"guide-footer\"")
 	}
-	for _, unwanted := range []string{`id="yt-footer"`, "masthead-nav-link", "view=home", "Trending", "email-modal-backdrop"} {
+	for _, want := range []string{"My Subscriptions", "Watch Later", "SUBSCRIPTIONS", "Sub &lt;Channel&gt;"} {
+		if !strings.Contains(setGetBody, want) {
+			t.Errorf("GET /settings missing %q", want)
+		}
+	}
+	for _, unwanted := range []string{`id="yt-footer"`, "masthead-nav-link", `<a href="/subscriptions" class="guide-item is-active">`, "view=home", "Trending", "email-modal-backdrop"} {
 		if strings.Contains(setGetBody, unwanted) {
 			t.Errorf("Free hosted /settings should not contain %q", unwanted)
 		}
@@ -409,6 +414,24 @@ func TestAuthenticatedPagesWatchStateSettingsAndSelfHostedPlan(t *testing.T) {
 		t.Fatalf("Free hosted /settings missing Pro RSS feature message")
 	}
 	assertNoForbiddenStrings(t, "GET /settings", setGetBody)
+
+	// Authenticated GET /about shares the same logged-in guide without marking feed items active.
+	authAboutReq := httptest.NewRequest(http.MethodGet, "/about", nil)
+	authAboutReq.AddCookie(sessCookie)
+	authAboutRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(authAboutRec, authAboutReq)
+	if authAboutRec.Code != http.StatusOK {
+		t.Fatalf("authenticated GET /about = %d, want 200", authAboutRec.Code)
+	}
+	authAboutBody := authAboutRec.Body.String()
+	for _, want := range []string{"My Subscriptions", "Watch Later", "Sub &lt;Channel&gt;"} {
+		if !strings.Contains(authAboutBody, want) {
+			t.Errorf("authenticated GET /about missing %q", want)
+		}
+	}
+	if strings.Contains(authAboutBody, `<a href="/subscriptions" class="guide-item is-active">`) {
+		t.Errorf("authenticated GET /about should not mark My Subscriptions active")
+	}
 
 	rotFreeReq := httptest.NewRequest(http.MethodPost, "/settings/rss/rotate", strings.NewReader("{}"))
 	rotFreeReq.Header.Set("Content-Type", "application/json")

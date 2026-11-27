@@ -1,19 +1,6 @@
 {{define "public_guide"}}
 {{if .IsAuthenticated}}
-<div class="guide-section">
-  <ul class="guide-list">
-    <li>
-      <a href="/subscriptions" class="guide-item">
-        <span class="guide-label">My Subscriptions</span>
-      </a>
-    </li>
-    <li>
-      <a href="/settings" class="guide-item">
-        <span class="guide-label">Settings</span>
-      </a>
-    </li>
-  </ul>
-</div>
+{{template "auth_guide" .}}
 {{else}}
 <div class="guide-section">
   <ul class="guide-list">
