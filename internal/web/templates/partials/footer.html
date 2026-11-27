@@ -1,15 +1,16 @@
 {{define "footer"}}
-<footer id="yt-footer">
-  <div class="footer-main">
-    <div class="footer-links-secondary">
-      <a href="/pricing">Pricing</a>
-      <a href="/about">About</a>
-      <a href="https://github.com/chitudorin/viewthen" target="_blank" rel="noopener">GitHub (AGPLv3)</a>
-      <a href="/privacy">Privacy</a>
-      <a href="/terms">Terms</a>
-      <a href="https://www.youtube.com/t/terms" target="_blank" rel="noopener">YouTube Terms</a>
-      <span class="footer-copy">&copy; 2026 ViewThen &mdash; Not affiliated with YouTube.</span>
+<footer id="guide-footer" class="guide-footer">
+  <div class="guide-footer-inner">
+    <div class="guide-footer-links">
+      <a href="/about"{{if eq .Page "about"}} class="is-active"{{end}}>About</a>
+      <a href="https://github.com/chitudorin/viewthen" target="_blank" rel="noopener">GitHub</a>
     </div>
+    <div class="guide-footer-links">
+      <a href="/privacy"{{if eq .Page "privacy"}} class="is-active"{{end}}>Privacy</a>
+      <a href="/terms"{{if eq .Page "terms"}} class="is-active"{{end}}>Terms</a>
+      <a href="https://www.youtube.com/t/terms" target="_blank" rel="noopener">YouTube Terms</a>
+    </div>
+    <div class="guide-footer-copy">&copy; 2026 ViewThen &mdash; Not affiliated with YouTube.</div>
   </div>
 </footer>
 {{end}}
