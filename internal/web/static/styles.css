@@ -533,8 +533,8 @@ body.guide-open #guide {
   align-items: center;
   gap: 8px;
   width: 100%;
-  min-height: 28px;
-  padding: 4px 8px;
+  min-height: 25px;
+  padding: 3px 8px;
   background: transparent;
   border: none;
   color: #222222;
@@ -598,23 +598,6 @@ body.guide-open #guide {
   color: #767676;
   font-weight: normal;
   flex-shrink: 0;
-}
-
-.cat-dot {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 18px;
-  height: 18px;
-  font-size: 9px;
-  font-weight: bold;
-  color: #ffffff;
-  background: #444444;
-  flex-shrink: 0;
-}
-
-.guide-item.is-active .cat-dot {
-  background: rgba(255, 255, 255, 0.2);
 }
 
 .guide-box {
@@ -730,13 +713,6 @@ body.guide-open #guide {
   line-height: 1.45;
 }
 
-.tm-hero-actions {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex-shrink: 0;
-  flex-wrap: wrap;
-}
 
 .vt-dev-login-link {
   font-size: 11px;

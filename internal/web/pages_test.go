@@ -94,6 +94,13 @@ func TestPublicPagesAssetsAndEraValidation(t *testing.T) {
 				t.Errorf("GET %s missing %q", tc.path, want)
 			}
 		}
+		if tc.path == "/" {
+			for _, unwanted := range []string{"hero-start-cta", "cat-dot"} {
+				if strings.Contains(body, unwanted) {
+					t.Errorf("GET / should not contain %q", unwanted)
+				}
+			}
+		}
 		assertNoForbiddenStrings(t, "GET "+tc.path, body)
 	}
 
