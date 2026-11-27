@@ -55,6 +55,7 @@ type pageView struct {
 	Page            string
 	CSRFToken       string
 	IsAuthenticated bool
+	ShowGuide       bool
 	User            store.User
 	DisplayName     string
 	UserInitial     string
@@ -126,16 +127,6 @@ type landingData struct {
 	PopularChannels    []popularChannelView
 }
 
-type eraData struct {
-	pageView
-	Year               int
-	ProjectedDateLabel string
-	HeroMain           *videoCardView
-	HeroSide           []videoCardView
-	MoreVideos         []videoCardView
-	PopularChannels    []popularChannelView
-}
-
 type subscriptionsData struct {
 	pageView
 	SelectedYear       int
@@ -189,6 +180,7 @@ func (s *Server) basePageView(r *http.Request, page, title string) pageView {
 	}
 
 	pv.IsAuthenticated = true
+	pv.ShowGuide = true
 	pv.User = user
 	pv.DisplayName = strings.TrimSpace(user.DisplayName)
 	if pv.DisplayName == "" {
@@ -241,13 +233,19 @@ func (s *Server) handleLanding(w http.ResponseWriter, r *http.Request) {
 	}
 
 	year := timeproj.DefaultYear
+	explicitYear := false
 	if rawYear := strings.TrimSpace(r.URL.Query().Get("year")); rawYear != "" {
 		if y, err := strconv.Atoi(rawYear); err == nil && timeproj.ValidYearAt(y, s.now()) {
 			year = y
+			explicitYear = true
 		}
 	}
 
-	pv := s.basePageView(r, "landing", "ViewThen — Relive YouTube from a past year")
+	title := "ViewThen — Relive YouTube from a past year"
+	if explicitYear {
+		title = fmt.Sprintf("Trending in %d — ViewThen", year)
+	}
+	pv := s.basePageView(r, "landing", title)
 	loc := time.UTC
 	if pv.IsAuthenticated && pv.User.Timezone != "" {
 		loc = timeproj.ParseLocation(pv.User.Timezone)
@@ -301,10 +299,21 @@ func (s *Server) handleLanding(w http.ResponseWriter, r *http.Request) {
 	s.renderPage(w, "landing.html", data, pv.IsAuthenticated)
 }
 
+func (s *Server) landingYearURL(r *http.Request, year int) string {
+	if _, ok := auth.UserFromContext(r.Context()); ok {
+		return fmt.Sprintf("/?view=home&year=%d", year)
+	}
+	return fmt.Sprintf("/?year=%d", year)
+}
+
 func (s *Server) handleEraQueryRedirect(w http.ResponseWriter, r *http.Request) {
 	raw := strings.TrimSpace(r.URL.Query().Get("year"))
 	if raw == "" {
-		http.Redirect(w, r, fmt.Sprintf("/era/%d", timeproj.DefaultYear), http.StatusSeeOther)
+		target := "/"
+		if _, ok := auth.UserFromContext(r.Context()); ok {
+			target = "/?view=home"
+		}
+		http.Redirect(w, r, target, http.StatusSeeOther)
 		return
 	}
 	y, err := strconv.Atoi(raw)
@@ -312,68 +321,16 @@ func (s *Server) handleEraQueryRedirect(w http.ResponseWriter, r *http.Request) 
 		http.NotFound(w, r)
 		return
 	}
-	http.Redirect(w, r, fmt.Sprintf("/era/%d", y), http.StatusSeeOther)
+	http.Redirect(w, r, s.landingYearURL(r, y), http.StatusSeeOther)
 }
 
-func (s *Server) handleEraPage(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleEraRedirect(w http.ResponseWriter, r *http.Request) {
 	y, err := strconv.Atoi(strings.TrimSpace(r.PathValue("year")))
 	if err != nil || !timeproj.ValidYearAt(y, s.now()) {
 		http.NotFound(w, r)
 		return
 	}
-
-	pv := s.basePageView(r, "era", fmt.Sprintf("Trending in %d — ViewThen", y))
-	loc := time.UTC
-	if pv.IsAuthenticated && pv.User.Timezone != "" {
-		loc = timeproj.ParseLocation(pv.User.Timezone)
-	}
-	projected := timeproj.ProjectDate(s.now(), loc, y)
-
-	var heroMain *videoCardView
-	var heroSide []videoCardView
-	var moreVideos []videoCardView
-	var popular []popularChannelView
-
-	if s.feedStore != nil {
-		videos, err := s.feedStore.ListPublicTrendingVideos(r.Context(), projected, 21)
-		if err != nil {
-			http.Error(w, "failed to load era videos", http.StatusInternalServerError)
-			return
-		}
-		cards := toVideoCards(videos, "")
-		if len(cards) > 0 {
-			c := cards[0]
-			heroMain = &c
-		}
-		if len(cards) > 1 {
-			end := len(cards)
-			if end > 5 {
-				end = 5
-			}
-			heroSide = cards[1:end]
-		}
-		if len(cards) > 5 {
-			moreVideos = cards[5:]
-		}
-
-		seeds, err := s.feedStore.ListPopularSeedChannels(r.Context(), 8)
-		if err != nil {
-			http.Error(w, "failed to load channels", http.StatusInternalServerError)
-			return
-		}
-		popular = toPopularChannels(seeds)
-	}
-
-	data := eraData{
-		pageView:           pv,
-		Year:               y,
-		ProjectedDateLabel: projected.DateLabel,
-		HeroMain:           heroMain,
-		HeroSide:           heroSide,
-		MoreVideos:         moreVideos,
-		PopularChannels:    popular,
-	}
-	s.renderPage(w, "era.html", data, pv.IsAuthenticated)
+	http.Redirect(w, r, s.landingYearURL(r, y), http.StatusSeeOther)
 }
 
 func (s *Server) handleSubscriptionsPage(w http.ResponseWriter, r *http.Request) {

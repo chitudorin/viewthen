@@ -66,10 +66,10 @@ func TestPublicPagesAssetsAndEraValidation(t *testing.T) {
 		path     string
 		contains []string
 	}{
-		{"/", []string{"Relive YouTube from", "Sign in with Google", "Classic Science", "2013 Hero &lt;script&gt;alert(&#39;xss&#39;)&lt;/script&gt;", "Not affiliated with YouTube."}},
-		{"/era/2013", []string{"Trending in 2013", "vid2013_hero", "https://i.ytimg.com/vi/vid2013_hero/mqdefault.jpg"}},
-		{"/era/2012", []string{"Trending in 2012", "2012 Classic Video"}},
-		{"/era/2025", []string{"Trending in 2025"}},
+		{"/", []string{"Relive YouTube from", "Sign in with Google", "Classic Science", "2013 Hero &lt;script&gt;alert(&#39;xss&#39;)&lt;/script&gt;", "Not affiliated with YouTube.", "landing-trending-shelves"}},
+		{"/?year=2013", []string{"Trending in 2013", "vid2013_hero", "https://i.ytimg.com/vi/vid2013_hero/mqdefault.jpg", "landing-trending-shelves"}},
+		{"/?year=2012", []string{"Trending in 2012", "2012 Classic Video", "landing-trending-shelves"}},
+		{"/?year=2025", []string{"Trending in 2025", "No trending videos cached for 2025 yet", "landing-trending-shelves"}},
 		{"/privacy", []string{"Privacy Policy", "https://policies.google.com/privacy", "https://www.youtube.com/t/terms"}},
 		{"/terms", []string{"Terms of Service", "AGPLv3", "https://www.youtube.com/t/terms"}},
 	} {
@@ -94,22 +94,31 @@ func TestPublicPagesAssetsAndEraValidation(t *testing.T) {
 				t.Errorf("GET %s missing %q", tc.path, want)
 			}
 		}
-		if tc.path == "/" {
-			for _, unwanted := range []string{"hero-start-cta", "cat-dot"} {
-				if strings.Contains(body, unwanted) {
-					t.Errorf("GET / should not contain %q", unwanted)
-				}
+		for _, unwanted := range []string{"guide-toggle-btn", `id="guide"`, "hero-start-cta", "cat-dot", "BROWSE YEARS", `href="/era/`} {
+			if strings.Contains(body, unwanted) {
+				t.Errorf("GET %s should not contain %q when logged out", tc.path, unwanted)
 			}
 		}
 		assertNoForbiddenStrings(t, "GET "+tc.path, body)
 	}
 
-	// 2. /era?year=2012 redirects 303 to /era/2012; invalid year returns 404.
-	eraRedirReq := httptest.NewRequest(http.MethodGet, "/era?year=2012", nil)
-	eraRedirRec := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(eraRedirRec, eraRedirReq)
-	if eraRedirRec.Code != http.StatusSeeOther || eraRedirRec.Header().Get("Location") != "/era/2012" {
-		t.Fatalf("GET /era?year=2012 = (%d, %q), want (303, /era/2012)", eraRedirRec.Code, eraRedirRec.Header().Get("Location"))
+	// 2. /era and /era/{year} redirect 303 to / or /?year=YYYY; invalid year returns 404.
+	for _, tc := range []struct {
+		path string
+		want string
+	}{
+		{"/era", "/"},
+		{"/era?year=2012", "/?year=2012"},
+		{"/era/2013", "/?year=2013"},
+		{"/era/2012", "/?year=2012"},
+		{"/era/2025", "/?year=2025"},
+	} {
+		eraRedirReq := httptest.NewRequest(http.MethodGet, tc.path, nil)
+		eraRedirRec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(eraRedirRec, eraRedirReq)
+		if eraRedirRec.Code != http.StatusSeeOther || eraRedirRec.Header().Get("Location") != tc.want {
+			t.Fatalf("GET %s = (%d, %q), want (303, %s)", tc.path, eraRedirRec.Code, eraRedirRec.Header().Get("Location"), tc.want)
+		}
 	}
 
 	for _, badPath := range []string{"/era/1999", "/era/" + strconv.Itoa(time.Now().UTC().Year()), "/era/abc", "/era?year=1999"} {
@@ -216,6 +225,23 @@ func TestAuthenticatedPagesWatchStateSettingsAndSelfHostedPlan(t *testing.T) {
 	srv.Handler().ServeHTTP(homeViewRec, homeViewReq)
 	if homeViewRec.Code != http.StatusOK {
 		t.Fatalf("logged-in GET /?view=home = %d, want 200", homeViewRec.Code)
+	}
+	homeViewBody := homeViewRec.Body.String()
+	for _, want := range []string{"guide-toggle-btn", `id="guide"`, "My Subscriptions"} {
+		if !strings.Contains(homeViewBody, want) {
+			t.Errorf("logged-in GET /?view=home missing %q", want)
+		}
+	}
+	if strings.Contains(homeViewBody, "BROWSE YEARS") {
+		t.Errorf("logged-in GET /?view=home should not contain BROWSE YEARS")
+	}
+
+	authEraReq := httptest.NewRequest(http.MethodGet, "/era/2012", nil)
+	authEraReq.AddCookie(sessCookie)
+	authEraRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(authEraRec, authEraReq)
+	if authEraRec.Code != http.StatusSeeOther || authEraRec.Header().Get("Location") != "/?view=home&year=2012" {
+		t.Fatalf("logged-in GET /era/2012 = (%d, %q), want (303, /?view=home&year=2012)", authEraRec.Code, authEraRec.Header().Get("Location"))
 	}
 
 	// Seed a subscribed channel with 2 uploads (today & yesterday) and 1 discovery channel.

@@ -109,24 +109,79 @@
   }
 
   function initCarousels() {
-    document.querySelectorAll('.shelf-nav-btn').forEach(function (btn) {
-      btn.addEventListener('click', function () {
-        var wrap = btn.closest('.shelf-carousel-wrap');
-        if (!wrap) return;
-        var track = wrap.querySelector('.shelf-track');
-        if (!track) return;
-        var dir = btn.classList.contains('shelf-nav-prev') ? -1 : 1;
-        track.scrollBy({ left: dir * 540, behavior: 'smooth' });
-      });
+    document.addEventListener('click', function (e) {
+      var btn = e.target.closest('.shelf-nav-btn');
+      if (!btn) return;
+      var wrap = btn.closest('.shelf-carousel-wrap');
+      if (!wrap) return;
+      var track = wrap.querySelector('.shelf-track');
+      if (!track) return;
+      var dir = btn.classList.contains('shelf-nav-prev') ? -1 : 1;
+      track.scrollBy({ left: dir * 540, behavior: 'smooth' });
     });
   }
 
   function initLandingYearSelect() {
     var sel = document.getElementById('landing-year-select');
     if (!sel) return;
-    sel.addEventListener('change', function () {
+
+    var initialYear = sel.value;
+    var reqID = 0;
+
+    function buildYearURL(year) {
+      var url = new URL(window.location.href);
+      url.searchParams.set('year', year);
+      return url.pathname + url.search;
+    }
+
+    function hasYearOption(year) {
+      for (var i = 0; i < sel.options.length; i++) {
+        if (sel.options[i].value === year) return true;
+      }
+      return false;
+    }
+
+    function loadYear(year, pushHistory) {
+      var targetURL = buildYearURL(year);
+      var thisReq = ++reqID;
       startSPF();
-      window.location.href = '/era/' + encodeURIComponent(sel.value);
+
+      fetch(targetURL, {
+        credentials: 'same-origin',
+        headers: { 'Accept': 'text/html' }
+      }).then(function (resp) {
+        if (!resp.ok) throw new Error('HTTP ' + resp.status);
+        return resp.text();
+      }).then(function (html) {
+        if (thisReq !== reqID) return;
+        var doc = new DOMParser().parseFromString(html, 'text/html');
+        var nextEl = doc.getElementById('landing-trending-shelves');
+        var currentEl = document.getElementById('landing-trending-shelves');
+        if (!nextEl || !currentEl) {
+          window.location.href = targetURL;
+          return;
+        }
+        currentEl.innerHTML = nextEl.innerHTML;
+        if (doc.title) document.title = doc.title;
+        if (pushHistory && window.history && window.history.pushState) {
+          window.history.pushState({ year: year }, '', targetURL);
+        }
+        finishSPF();
+      }).catch(function () {
+        if (thisReq !== reqID) return;
+        window.location.href = targetURL;
+      });
+    }
+
+    sel.addEventListener('change', function () {
+      loadYear(sel.value, true);
+    });
+
+    window.addEventListener('popstate', function () {
+      var year = new URLSearchParams(window.location.search).get('year') || initialYear;
+      if (!hasYearOption(year)) return;
+      sel.value = year;
+      loadYear(year, false);
     });
   }
 

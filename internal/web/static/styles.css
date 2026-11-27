@@ -934,17 +934,6 @@ body.guide-open #guide {
   font-size: 12px;
 }
 
-.era-more-grid {
-  display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 14px 10px;
-}
-
-.era-more-card .yt-title-link {
-  margin-top: 6px;
-  font-size: 12px;
-}
-
 /* Carousel Track */
 .shelf-carousel-wrap {
   position: relative;
@@ -1912,8 +1901,7 @@ body.guide-open #guide {
     grid-template-columns: 1fr;
   }
 
-  .subs-grid-section,
-  .era-more-grid {
+  .subs-grid-section {
     grid-template-columns: repeat(2, 1fr);
   }
 }
@@ -1940,8 +1928,7 @@ body.guide-open #guide {
     width: 100%;
   }
 
-  .subs-grid-section,
-  .era-more-grid {
+  .subs-grid-section {
     grid-template-columns: 1fr;
   }
 }
