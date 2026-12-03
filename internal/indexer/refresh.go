@@ -95,16 +95,26 @@ func (r *Refresher) RefreshStaleMetadata(ctx context.Context, staleAfter, purgeA
 
 	purged, err := r.store.PurgeStaleUnsubscribedChannels(ctx, purgeAfter)
 	if err != nil {
+		r.logger.Error("purge stale unsubscribed channels failed", "err", err)
 		return stats, err
 	}
 	stats.PurgedChannels = purged
 
 	if err := r.refreshChannels(ctx, staleAfter, &stats); err != nil {
+		r.logger.Warn("refresh channels stopped", "refreshed_channels", stats.RefreshedChannels, "err", err)
 		return stats, err
 	}
 	if err := r.refreshVideos(ctx, staleAfter, &stats); err != nil {
+		r.logger.Warn("refresh videos stopped", "refreshed_videos", stats.RefreshedVideos, "err", err)
 		return stats, err
 	}
+	r.logger.Info("refresh stale metadata complete",
+		"purged_channels", stats.PurgedChannels,
+		"refreshed_channels", stats.RefreshedChannels,
+		"missing_channels", stats.MissingChannels,
+		"refreshed_videos", stats.RefreshedVideos,
+		"deleted_videos", stats.DeletedVideos,
+	)
 	return stats, nil
 }
 
