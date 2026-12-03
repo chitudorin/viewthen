@@ -3,6 +3,9 @@
   <div class="guide-footer-inner">
     <div class="guide-footer-links">
       <a href="/about"{{if eq .Page "about"}} class="is-active"{{end}}>About</a>
+      {{range .FooterLinks}}
+      <a href="{{.Href}}"{{if and .Page (eq $.Page .Page)}} class="is-active"{{end}}{{if .External}} target="_blank" rel="noopener"{{end}}>{{.Label}}</a>
+      {{end}}
       <a href="https://github.com/chitudorin/viewthen" target="_blank" rel="noopener">GitHub</a>
     </div>
     <div class="guide-footer-links">

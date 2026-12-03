@@ -32,6 +32,7 @@ func loadPageTemplates() map[string]*template.Template {
 		"settings.html",
 		"privacy.html",
 		"terms.html",
+		"custom.html",
 	}
 
 	out := make(map[string]*template.Template, len(pages))

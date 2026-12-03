@@ -50,6 +50,14 @@ var commonTimezones = []string{
 	"Australia/Sydney",
 }
 
+// FooterLink represents an extra link rendered in the sidebar footer.
+type FooterLink struct {
+	Label    string
+	Href     string
+	Page     string
+	External bool
+}
+
 type pageView struct {
 	Title             string
 	Page              string
@@ -76,6 +84,8 @@ type pageView struct {
 	WatchLaterCount   int
 	WatchLaterTabHref string
 	Subscriptions     []subChannelView
+	FooterLinks       []FooterLink
+	HeadExtraHTML     template.HTML
 }
 
 type videoCardView struct {
@@ -188,13 +198,20 @@ func (s *Server) userEntitlement(ctx context.Context, user store.User) entitleme
 	})
 }
 
+type customPageData struct {
+	pageView
+	BodyHTML template.HTML
+}
+
 func (s *Server) basePageView(r *http.Request, page, title string) pageView {
 	pv := pageView{
-		Title:     title,
-		Page:      page,
-		CSRFToken: auth.CSRFToken(r, s.sessionSecret),
-		DevLogin:  s.devLogin,
-		Years:     timeproj.SupportedYears(s.now()),
+		Title:         title,
+		Page:          page,
+		CSRFToken:     auth.CSRFToken(r, s.sessionSecret),
+		DevLogin:      s.devLogin,
+		Years:         timeproj.SupportedYears(s.now()),
+		FooterLinks:   s.footerLinks,
+		HeadExtraHTML: s.headExtraHTML,
 	}
 
 	user, ok := auth.UserFromContext(r.Context())
@@ -681,6 +698,16 @@ func (s *Server) handleTermsPage(w http.ResponseWriter, r *http.Request) {
 	pv := s.basePageView(r, "terms", "Terms of Service — ViewThen")
 	s.populateAuthGuide(r.Context(), &pv)
 	s.renderPage(w, "terms.html", pv, pv.IsAuthenticated)
+}
+
+// RenderCustomPage renders bodyHTML inside the standard ViewThen layout, including guide and footer hooks.
+func (s *Server) RenderCustomPage(w http.ResponseWriter, r *http.Request, page, title string, bodyHTML template.HTML) {
+	pv := s.basePageView(r, page, title)
+	s.populateAuthGuide(r.Context(), &pv)
+	s.renderPage(w, "custom.html", customPageData{
+		pageView: pv,
+		BodyHTML: bodyHTML,
+	}, pv.IsAuthenticated)
 }
 
 func (s *Server) handleStaticFile(path, contentType string) http.HandlerFunc {
