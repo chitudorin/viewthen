@@ -4,7 +4,7 @@
 <section class="yt-card vt-page-card">
   <div class="vt-page-head">
     <h1>Settings</h1>
-    <span class="yt-badge{{if .IsPro}} yt-badge-blue{{end}}">{{.PlanLabel}}</span>
+    {{if .PlanLabel}}<span class="yt-badge{{if .IsPaid}} yt-badge-blue{{end}}">{{.PlanLabel}}</span>{{end}}
   </div>
 
   <div class="vt-page-section">
@@ -78,7 +78,7 @@
           {{end}}
         </select>
         {{else}}
-        <p class="side-sub-note" style="margin:2px 0;">Daily email digest is a Pro feature ($24/year, up to 500 channels).</p>
+        <p class="side-sub-note" style="margin:2px 0;">{{.DigestDeniedMsg}}{{if .UpgradeURL}} <a href="{{.UpgradeURL}}">Upgrade</a>{{end}}</p>
         {{end}}
       </div>
 
@@ -86,16 +86,8 @@
     </form>
   </div>
 
-  {{if .SelfHosted}}
-  <div class="vt-page-section">
-    <h2>Self-Hosted Plan</h2>
-    <p class="side-sub-note" style="margin-top:0;">Current plan: <strong>{{.PlanLabel}}</strong></p>
-    <form method="post" action="/settings/plan">
-      <input type="hidden" name="csrf_token" value="{{.CSRFToken}}" />
-      <input type="hidden" name="plan" value="{{if .IsPro}}free{{else}}pro{{end}}" />
-      <button type="submit" class="yt-btn yt-btn-default">Switch to {{if .IsPro}}Free{{else}}Pro{{end}}</button>
-    </form>
-  </div>
+  {{if .SettingsExtraHTML}}
+  {{.SettingsExtraHTML}}
   {{end}}
 
   <div class="vt-page-section">
@@ -111,7 +103,7 @@
     </form>
     <p class="side-sub-note" style="margin:6px 0 0;">Rotating generates a new private feed URL and immediately invalidates the old one.</p>
     {{else}}
-    <p class="side-sub-note" style="margin:2px 0;">Private RSS feed is a Pro feature ($24/year, up to 500 channels).</p>
+    <p class="side-sub-note" style="margin:2px 0;">{{.RSSDeniedMsg}}{{if .UpgradeURL}} <a href="{{.UpgradeURL}}">Upgrade</a>{{end}}</p>
     {{end}}
   </div>
 

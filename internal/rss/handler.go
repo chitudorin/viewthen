@@ -5,10 +5,12 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
 
+	"github.com/chitudorin/viewthen/internal/entitlements"
 	"github.com/chitudorin/viewthen/internal/store"
 	"github.com/chitudorin/viewthen/internal/timeproj"
 )
@@ -25,7 +27,8 @@ type Store interface {
 type HandlerConfig struct {
 	Store      Store
 	AppBaseURL string
-	SelfHosted bool
+	Policy     entitlements.Policy
+	Logger     *slog.Logger
 	Now        func() time.Time
 }
 
@@ -33,7 +36,8 @@ type HandlerConfig struct {
 type Handler struct {
 	store      Store
 	appBaseURL string
-	selfHosted bool
+	policy     entitlements.Policy
+	logger     *slog.Logger
 	now        func() time.Time
 }
 
@@ -43,10 +47,15 @@ func NewHandler(cfg HandlerConfig) *Handler {
 	if nowFn == nil {
 		nowFn = time.Now
 	}
+	logger := cfg.Logger
+	if logger == nil {
+		logger = slog.Default()
+	}
 	return &Handler{
 		store:      cfg.Store,
 		appBaseURL: cfg.AppBaseURL,
-		selfHosted: cfg.SelfHosted,
+		policy:     cfg.Policy,
+		logger:     logger,
 		now:        nowFn,
 	}
 }
@@ -75,15 +84,22 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.NotFound(w, r)
 			return
 		}
+		h.logger.Error("rss get user failed", "err", err)
 		http.Error(w, "failed to load feed", http.StatusInternalServerError)
 		return
 	}
 
-	if !store.CanUseProFeatures(user, h.selfHosted) {
+	ent := entitlements.Resolve(r.Context(), h.policy, entitlements.UserInfo{
+		ID:          user.ID,
+		Email:       user.Email,
+		DisplayName: user.DisplayName,
+		Plan:        user.Plan,
+	})
+	if !ent.CanUseRSS {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "no-referrer")
-		http.Error(w, "private RSS feeds require a Pro plan", http.StatusForbidden)
+		http.Error(w, ent.RSSDeniedMsg, http.StatusForbidden)
 		return
 	}
 
@@ -91,7 +107,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	loc := timeproj.ParseLocation(user.Timezone)
 	projected := timeproj.ProjectSchedule(now, loc, user.ReplaySchedule())
 	startUTC, endUTC := timeproj.FeedWindowForDate(projected)
-	cap := store.ChannelCapForUser(user, h.selfHosted)
+	cap := ent.ChannelCap
 
 	videos, err := h.store.ListUserFeedVideos(r.Context(), store.FeedQuery{
 		UserID:     user.ID,
@@ -102,6 +118,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		Limit:      rssFeedLimit,
 	})
 	if err != nil {
+		h.logger.Error("rss list feed videos failed", "user_id", user.ID, "err", err)
 		http.Error(w, "failed to load feed videos", http.StatusInternalServerError)
 		return
 	}
@@ -115,6 +132,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		Videos:   videos,
 	})
 	if err != nil {
+		h.logger.Error("rss build atom feed failed", "user_id", user.ID, "err", err)
 		http.Error(w, "failed to render feed", http.StatusInternalServerError)
 		return
 	}

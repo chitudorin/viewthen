@@ -67,7 +67,7 @@ type HandlerConfig struct {
 	Store         AuthStore
 	SessionSecret string
 	CookieSecure  bool
-	SelfHosted    bool
+	DevLogin      bool
 	Google        GoogleOAuthConfig
 	Now           func() time.Time
 }
@@ -77,7 +77,7 @@ type Handler struct {
 	store         AuthStore
 	sessionSecret string
 	cookieSecure  bool
-	selfHosted    bool
+	devLogin      bool
 	google        GoogleOAuthConfig
 	now           func() time.Time
 }
@@ -106,7 +106,7 @@ func NewHandler(cfg HandlerConfig) *Handler {
 		store:         cfg.Store,
 		sessionSecret: cfg.SessionSecret,
 		cookieSecure:  cfg.CookieSecure,
-		selfHosted:    cfg.SelfHosted,
+		devLogin:      cfg.DevLogin,
 		google:        g,
 		now:           nowFn,
 	}
@@ -118,7 +118,7 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /auth/google", h.HandleGoogleLogin)
 	mux.HandleFunc("GET /auth/google/callback", h.HandleGoogleCallback)
 	mux.HandleFunc("POST /auth/logout", h.HandleLogout)
-	if h.selfHosted {
+	if h.devLogin {
 		mux.HandleFunc("GET /auth/dev-login", h.HandleDevLoginPage)
 		mux.HandleFunc("POST /auth/dev-login", h.HandleDevLoginSubmit)
 	}

@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"log/slog"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -17,10 +19,15 @@ import (
 
 type stubSessionStore struct {
 	users      map[string]store.User
+	getErr     error
+	touchErr   error
 	touchCalls []int64
 }
 
 func (s *stubSessionStore) GetSessionUser(_ context.Context, sessionID string) (store.User, error) {
+	if s.getErr != nil {
+		return store.User{}, s.getErr
+	}
 	u, ok := s.users[sessionID]
 	if !ok {
 		return store.User{}, store.ErrNotFound
@@ -30,7 +37,7 @@ func (s *stubSessionStore) GetSessionUser(_ context.Context, sessionID string) (
 
 func (s *stubSessionStore) TouchUserActivity(_ context.Context, userID int64) error {
 	s.touchCalls = append(s.touchCalls, userID)
-	return nil
+	return s.touchErr
 }
 
 func TestLoadSessionAndTouchThrottling(t *testing.T) {
@@ -117,6 +124,37 @@ func TestLoadSessionAndTouchThrottling(t *testing.T) {
 		handler.ServeHTTP(httptest.NewRecorder(), req2)
 		if gotOK {
 			t.Fatal("expected unauthenticated context without cookie")
+		}
+	})
+
+	t.Run("logs unexpected session store and touch errors", func(t *testing.T) {
+		var logBuf bytes.Buffer
+		logger := slog.New(slog.NewTextHandler(&logBuf, nil))
+
+		dbErrStore := &stubSessionStore{getErr: errors.New("connection reset")}
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		req.AddCookie(&http.Cookie{Name: SessionCookieName, Value: rawToken})
+		LoadSessionWithLogger(dbErrStore, logger)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusOK)
+		})).ServeHTTP(httptest.NewRecorder(), req)
+		if !strings.Contains(logBuf.String(), "load session failed") {
+			t.Fatalf("expected load session error log, got %q", logBuf.String())
+		}
+
+		logBuf.Reset()
+		touchErrStore := &stubSessionStore{
+			users: map[string]store.User{
+				hashedID: {ID: 99, LastActiveAt: time.Now().Add(-2 * time.Hour)},
+			},
+			touchErr: errors.New("touch failed"),
+		}
+		req2 := httptest.NewRequest(http.MethodGet, "/", nil)
+		req2.AddCookie(&http.Cookie{Name: SessionCookieName, Value: rawToken})
+		LoadSessionWithLogger(touchErrStore, logger)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusOK)
+		})).ServeHTTP(httptest.NewRecorder(), req2)
+		if !strings.Contains(logBuf.String(), "touch user activity failed") {
+			t.Fatalf("expected touch user activity warning log, got %q", logBuf.String())
 		}
 	})
 }

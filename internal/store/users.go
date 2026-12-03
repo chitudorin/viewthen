@@ -15,17 +15,17 @@ var ErrAccountConflict = errors.New("store: email already linked to another Goog
 
 // User represents an authenticated or self-hosted ViewThen user account.
 type User struct {
-	ID             int64
-	GoogleSub      string
-	Email          string
-	DisplayName    string
-	AvatarURL      string
-	Plan           string
-	SelectedYear   int16
-	Timezone       string
-	DigestEnabled  bool
-	DigestHour     int16
-	RSSToken       string
+	ID               int64
+	GoogleSub        string
+	Email            string
+	DisplayName      string
+	AvatarURL        string
+	Plan             string
+	SelectedYear     int16
+	Timezone         string
+	DigestEnabled    bool
+	DigestHour       int16
+	RSSToken         string
 	LastActiveAt     time.Time
 	DigestPausedAt   *time.Time
 	ReplayStartDate  *time.Time
@@ -175,11 +175,15 @@ func (s *Store) UpsertGoogleUser(ctx context.Context, p UpsertGoogleUserParams) 
 			last_active_at = NOW(),
 			digest_paused_at = NULL,
 			updated_at = NOW()
+		WHERE users.google_sub IS NULL
 		RETURNING `+userSelectCols,
 		p.Email, p.DisplayName, p.AvatarURL, rssToken,
 	)
 	u, err := scanUser(row)
 	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return User{}, ErrAccountConflict
+		}
 		return User{}, fmt.Errorf("upsert user by email: %w", err)
 	}
 	return u, nil
@@ -313,17 +317,15 @@ func (s *Store) PauseInactiveDigestUsers(ctx context.Context, now time.Time, ina
 	return tag.RowsAffected(), nil
 }
 
-// ListDigestEligibleUsers returns users with active, unpaused daily digests who are
-// eligible under the hosted ('pro') or self-hosted (all users) policy.
-func (s *Store) ListDigestEligibleUsers(ctx context.Context, selfHosted bool) ([]User, error) {
+// ListDigestEligibleUsers returns users with active, unpaused daily digests.
+func (s *Store) ListDigestEligibleUsers(ctx context.Context) ([]User, error) {
 	rows, err := s.pool.Query(ctx, `
 		SELECT `+userSelectCols+`
 		FROM users
 		WHERE digest_enabled = TRUE
 		  AND digest_paused_at IS NULL
-		  AND (plan = 'pro' OR $1 = TRUE)
 		ORDER BY id ASC
-	`, selfHosted)
+	`)
 	if err != nil {
 		return nil, err
 	}

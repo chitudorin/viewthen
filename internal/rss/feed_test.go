@@ -13,8 +13,29 @@ import (
 	"time"
 
 	"github.com/chitudorin/viewthen/internal/db"
+	"github.com/chitudorin/viewthen/internal/entitlements"
 	"github.com/chitudorin/viewthen/internal/store"
 )
+
+func testPlanPolicy() entitlements.Policy {
+	return entitlements.PolicyFunc(func(_ context.Context, u entitlements.UserInfo) entitlements.Entitlement {
+		if strings.EqualFold(strings.TrimSpace(u.Plan), "pro") {
+			return entitlements.Entitlement{
+				PlanLabel:    "Pro",
+				IsPaid:       true,
+				ChannelCap:   500,
+				CanUseRSS:    true,
+				CanUseDigest: true,
+				JobPriority:  1,
+			}
+		}
+		return entitlements.Entitlement{
+			PlanLabel:   "Free",
+			ChannelCap:  20,
+			JobPriority: 2,
+		}
+	})
+}
 
 type stubStore struct {
 	users      map[string]store.User
@@ -79,7 +100,7 @@ func TestAtomFeedGenerationAndDecoding(t *testing.T) {
 	h := NewHandler(HandlerConfig{
 		Store:      st,
 		AppBaseURL: "https://viewthen.com/",
-		SelfHosted: false,
+		Policy:     testPlanPolicy(),
 		Now:        func() time.Time { return fixedNow },
 	})
 	mux := http.NewServeMux()
@@ -217,7 +238,7 @@ func TestHandlerDeterministicETagAndIfNoneMatch(t *testing.T) {
 	h := NewHandler(HandlerConfig{
 		Store:      st,
 		AppBaseURL: "https://viewthen.com",
-		SelfHosted: false,
+		Policy:     testPlanPolicy(),
 		Now:        func() time.Time { return fixedNow },
 	})
 	mux := http.NewServeMux()
@@ -317,7 +338,6 @@ func TestHandlerValidationAndNotFound(t *testing.T) {
 	h := NewHandler(HandlerConfig{
 		Store:      st,
 		AppBaseURL: "https://viewthen.com",
-		SelfHosted: true,
 		Now:        func() time.Time { return time.Date(2026, 11, 24, 12, 0, 0, 0, time.UTC) },
 	})
 	mux := http.NewServeMux()
@@ -340,7 +360,7 @@ func TestHandlerValidationAndNotFound(t *testing.T) {
 		}
 	}
 
-	// SelfHosted=true passes ChannelCap=0 and invalid SelectedYear falls back to DefaultYear (2013).
+	// Default nil policy passes ChannelCap=0 and invalid SelectedYear falls back to DefaultYear (2013).
 	okReq := httptest.NewRequest(http.MethodGet, "/rss/validtoken99.xml", nil)
 	okRec := httptest.NewRecorder()
 	mux.ServeHTTP(okRec, okReq)
@@ -348,7 +368,7 @@ func TestHandlerValidationAndNotFound(t *testing.T) {
 		t.Fatalf("GET /rss/validtoken99.xml = %d, want 200", okRec.Code)
 	}
 	if st.lastQuery.ChannelCap != 0 {
-		t.Fatalf("SelfHosted=true ChannelCap = %d, want 0", st.lastQuery.ChannelCap)
+		t.Fatalf("default nil policy ChannelCap = %d, want 0", st.lastQuery.ChannelCap)
 	}
 	if !strings.Contains(okRec.Body.String(), "ViewThen — 2013 Subscriptions") {
 		t.Fatalf("expected DefaultYear 2013 in feed title")
@@ -446,12 +466,12 @@ func TestHandlerPostgresIntegration_CapETagAndRotation(t *testing.T) {
 		t.Fatalf("UpsertVideos: %v", err)
 	}
 
-	// Free hosted user (SelfHosted=false) is blocked with 403 Forbidden.
+	// Capped free user is blocked with 403 Forbidden.
 	freeMux := http.NewServeMux()
 	NewHandler(HandlerConfig{
 		Store:      st,
 		AppBaseURL: "https://viewthen.com",
-		SelfHosted: false,
+		Policy:     testPlanPolicy(),
 		Now:        func() time.Time { return fixedNow },
 	}).RegisterRoutes(freeMux)
 
@@ -465,12 +485,11 @@ func TestHandlerPostgresIntegration_CapETagAndRotation(t *testing.T) {
 		t.Fatalf("403 RSS emitted Set-Cookie: %v", freeRec.Header().Values("Set-Cookie"))
 	}
 
-	// SelfHosted=true includes all 25 channels even for free plan.
+	// Default nil policy includes all 25 channels even for free plan.
 	shMux := http.NewServeMux()
 	NewHandler(HandlerConfig{
 		Store:      st,
 		AppBaseURL: "https://viewthen.com",
-		SelfHosted: true,
 		Now:        func() time.Time { return fixedNow },
 	}).RegisterRoutes(shMux)
 	shReq := httptest.NewRequest(http.MethodGet, "/rss/"+user.RSSToken+".xml", nil)
@@ -566,7 +585,7 @@ func TestHandlerCustomReplayScheduleWindow(t *testing.T) {
 	h := NewHandler(HandlerConfig{
 		Store:      st,
 		AppBaseURL: "https://viewthen.com",
-		SelfHosted: false,
+		Policy:     testPlanPolicy(),
 		Now:        func() time.Time { return fixedNow },
 	})
 	mux := http.NewServeMux()

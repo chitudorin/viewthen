@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"errors"
 	"html/template"
 	"net/http"
 	"net/mail"
@@ -9,14 +10,16 @@ import (
 	"github.com/chitudorin/viewthen/internal/store"
 )
 
+const maxDevLoginBodyBytes = 8 << 10
+
 var devLoginTmpl = template.Must(template.New("dev_login").Parse(`<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>ViewThen Dev Sign In</title>
+<title>ViewThen Local Dev Sign In</title>
 </head>
 <body>
-<h1>Self-Hosted Dev Sign In</h1>
+<h1>Local Dev Sign In</h1>
 <form method="post" action="/auth/dev-login">
   <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
   <label for="email">Email</label>
@@ -29,7 +32,7 @@ var devLoginTmpl = template.Must(template.New("dev_login").Parse(`<!DOCTYPE html
 </html>
 `))
 
-// HandleDevLoginPage renders a minimal self-hosted sign-in form with a CSRF token.
+// HandleDevLoginPage renders a minimal local dev sign-in form with a CSRF token.
 func (h *Handler) HandleDevLoginPage(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
@@ -41,9 +44,17 @@ func (h *Handler) HandleDevLoginPage(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// HandleDevLoginSubmit authenticates a local user by email when SELF_HOSTED=true.
+// HandleDevLoginSubmit authenticates a local user by email when DEV_LOGIN=true.
 func (h *Handler) HandleDevLoginSubmit(w http.ResponseWriter, r *http.Request) {
+	if r.Body != nil {
+		r.Body = http.MaxBytesReader(w, r.Body, maxDevLoginBodyBytes)
+	}
 	if err := r.ParseForm(); err != nil {
+		var mbe *http.MaxBytesError
+		if errors.As(err, &mbe) {
+			http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
+			return
+		}
 		http.Error(w, "invalid form submission", http.StatusBadRequest)
 		return
 	}
@@ -66,6 +77,10 @@ func (h *Handler) HandleDevLoginSubmit(w http.ResponseWriter, r *http.Request) {
 		DisplayName: displayName,
 	})
 	if err != nil {
+		if errors.Is(err, store.ErrAccountConflict) {
+			http.Error(w, "account is linked to Google sign-in", http.StatusConflict)
+			return
+		}
 		http.Error(w, "failed to sign in user", http.StatusInternalServerError)
 		return
 	}

@@ -2,6 +2,7 @@ package web
 
 import (
 	"context"
+	"html/template"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
@@ -12,9 +13,33 @@ import (
 	"time"
 
 	"github.com/chitudorin/viewthen/internal/discovery"
+	"github.com/chitudorin/viewthen/internal/entitlements"
 	"github.com/chitudorin/viewthen/internal/store"
 	"github.com/chitudorin/viewthen/internal/subscriptions"
 )
+
+func testWebPlanPolicy() entitlements.Policy {
+	return entitlements.PolicyFunc(func(_ context.Context, u entitlements.UserInfo) entitlements.Entitlement {
+		if strings.EqualFold(strings.TrimSpace(u.Plan), "pro") {
+			return entitlements.Entitlement{
+				PlanLabel:    "Pro",
+				IsPaid:       true,
+				ChannelCap:   500,
+				CanUseRSS:    true,
+				CanUseDigest: true,
+				JobPriority:  1,
+			}
+		}
+		return entitlements.Entitlement{
+			PlanLabel:       "Free",
+			ChannelCap:      20,
+			JobPriority:     2,
+			RSSDeniedMsg:    "Private RSS feed requires a paid plan.",
+			DigestDeniedMsg: "Daily email digest requires a paid plan.",
+			UpgradeURL:      "/upgrade",
+		}
+	})
+}
 
 func TestPublicPagesAssetsAndEraValidation(t *testing.T) {
 	st := openWebTestStore(t)
@@ -58,7 +83,6 @@ func TestPublicPagesAssetsAndEraValidation(t *testing.T) {
 		FeedStore:     st,
 		AppBaseURL:    "https://viewthen.com",
 		SessionSecret: "public-pages-secret",
-		SelfHosted:    false,
 	})
 
 	// 1. Public pages return 200 OK and escape XSS payloads.
@@ -87,8 +111,11 @@ func TestPublicPagesAssetsAndEraValidation(t *testing.T) {
 		if strings.Contains(body, "guide-open") {
 			t.Fatalf("GET %s has guide open by default", tc.path)
 		}
-		if strings.Contains(body, "Self-hosted sign in") {
-			t.Fatalf("GET %s leaked self-hosted sign in link when SelfHosted=false", tc.path)
+		if strings.Contains(body, "Self-hosted sign in") || strings.Contains(body, "Dev sign in") {
+			t.Fatalf("GET %s leaked dev-login link when DevLogin=false", tc.path)
+		}
+		if strings.Contains(body, "$24") {
+			t.Fatalf("GET %s leaked closed-source pricing copy $24", tc.path)
 		}
 		for _, want := range tc.contains {
 			if !strings.Contains(body, want) {
@@ -203,7 +230,7 @@ func TestPublicPagesAssetsAndEraValidation(t *testing.T) {
 		}
 	}
 
-	// 5. SELF_HOSTED=false blocks /auth/dev-login and /settings/plan.
+	// 5. DevLogin=false blocks /auth/dev-login, and /settings/plan is not mounted (404).
 	for _, tc := range []struct {
 		method string
 		path   string
@@ -215,7 +242,7 @@ func TestPublicPagesAssetsAndEraValidation(t *testing.T) {
 		rec := httptest.NewRecorder()
 		srv.Handler().ServeHTTP(rec, req)
 		if tc.method == http.MethodGet && rec.Code != http.StatusNotFound {
-			t.Fatalf("%s %s with SelfHosted=false = %d, want 404", tc.method, tc.path, rec.Code)
+			t.Fatalf("%s %s with DevLogin=false = %d, want 404", tc.method, tc.path, rec.Code)
 		}
 		if tc.method == http.MethodPost && rec.Code != http.StatusForbidden && rec.Code != http.StatusNotFound {
 			t.Fatalf("%s %s = %d, want 403 or 404", tc.method, tc.path, rec.Code)
@@ -223,7 +250,7 @@ func TestPublicPagesAssetsAndEraValidation(t *testing.T) {
 	}
 }
 
-func TestAuthenticatedPagesWatchStateSettingsAndSelfHostedPlan(t *testing.T) {
+func TestAuthenticatedPagesWatchStateSettingsAndPolicyHooks(t *testing.T) {
 	st := openWebTestStore(t)
 	ctx := context.Background()
 
@@ -236,14 +263,15 @@ func TestAuthenticatedPagesWatchStateSettingsAndSelfHostedPlan(t *testing.T) {
 		t.Fatalf("discovery.NewService: %v", err)
 	}
 
+	policy := testWebPlanPolicy()
 	srv := NewServer(ServerConfig{
 		Store:         st,
 		FeedStore:     st,
 		Discovery:     discSvc,
-		Subscriptions: subscriptions.NewService(subscriptions.Config{Store: st, SelfHosted: false}),
+		Subscriptions: subscriptions.NewService(subscriptions.Config{Store: st, Policy: policy}),
 		AppBaseURL:    "https://viewthen.com",
 		SessionSecret: "auth-pages-secret",
-		SelfHosted:    false,
+		Policy:        policy,
 		Now:           func() time.Time { return fixedNow },
 	})
 
@@ -410,8 +438,8 @@ func TestAuthenticatedPagesWatchStateSettingsAndSelfHostedPlan(t *testing.T) {
 			t.Errorf("Free hosted /settings should not contain %q", unwanted)
 		}
 	}
-	if !strings.Contains(setGetBody, "Private RSS feed is a Pro feature") {
-		t.Fatalf("Free hosted /settings missing Pro RSS feature message")
+	if !strings.Contains(setGetBody, "Private RSS feed requires a paid plan.") || !strings.Contains(setGetBody, `href="/upgrade"`) {
+		t.Fatalf("capped /settings missing denied RSS message or upgrade link")
 	}
 	assertNoForbiddenStrings(t, "GET /settings", setGetBody)
 
@@ -588,7 +616,7 @@ func TestAuthenticatedPagesWatchStateSettingsAndSelfHostedPlan(t *testing.T) {
 		}
 	}
 
-	// SelfHosted=false: authenticated POST /settings/plan must return 404.
+	// /settings/plan does not exist in open core (returns 404).
 	planForm := url.Values{"csrf_token": {csrfToken}, "plan": {"pro"}}
 	planDisabledReq := httptest.NewRequest(http.MethodPost, "/settings/plan", strings.NewReader(planForm.Encode()))
 	planDisabledReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -597,33 +625,50 @@ func TestAuthenticatedPagesWatchStateSettingsAndSelfHostedPlan(t *testing.T) {
 	planDisabledRec := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(planDisabledRec, planDisabledReq)
 	if planDisabledRec.Code != http.StatusNotFound {
-		t.Fatalf("POST /settings/plan with SelfHosted=false = %d, want 404", planDisabledRec.Code)
+		t.Fatalf("POST /settings/plan = %d, want 404", planDisabledRec.Code)
 	}
 
-	// SelfHosted=true: POST /settings/plan toggles plan to pro.
-	shSrv := NewServer(ServerConfig{
+	// Open-source defaults (nil Policy): RSS and Digest are unlocked, no plan badge, custom SettingsPanel & route hooks work.
+	ossSrv := NewServer(ServerConfig{
 		Store:         st,
 		FeedStore:     st,
-		SessionSecret: "self-hosted-pages-secret",
-		SelfHosted:    true,
+		AppBaseURL:    "https://viewthen.com",
+		SessionSecret: "oss-pages-secret",
+		SettingsPanel: func(_ context.Context, _ *http.Request, u store.User) template.HTML {
+			return template.HTML(`<div id="custom-panel">Panel for ` + template.HTMLEscapeString(u.Email) + `</div>`)
+		},
+		AboutHandler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("custom-about"))
+		}),
+		TermsHandler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("custom-terms"))
+		}),
 	})
-	shUser, shSess, shCSRFCookie, shCSRFToken := createAuthenticatedSession(t, shSrv, st, "sh-plan@example.com", "free", 2013)
-	shPlanForm := url.Values{"csrf_token": {shCSRFToken}, "plan": {"pro"}}
-	shPlanReq := httptest.NewRequest(http.MethodPost, "/settings/plan", strings.NewReader(shPlanForm.Encode()))
-	shPlanReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	shPlanReq.AddCookie(shSess)
-	shPlanReq.AddCookie(shCSRFCookie)
-	shPlanRec := httptest.NewRecorder()
-	shSrv.Handler().ServeHTTP(shPlanRec, shPlanReq)
-	if shPlanRec.Code != http.StatusSeeOther || shPlanRec.Header().Get("Location") != "/settings?saved=1" {
-		t.Fatalf("self-hosted POST /settings/plan = (%d, %q), want (303, /settings?saved=1)", shPlanRec.Code, shPlanRec.Header().Get("Location"))
+	_, ossSess, _, _ := createAuthenticatedSession(t, ossSrv, st, "oss-user@example.com", "free", 2013)
+	ossSetReq := httptest.NewRequest(http.MethodGet, "/settings", nil)
+	ossSetReq.AddCookie(ossSess)
+	ossSetRec := httptest.NewRecorder()
+	ossSrv.Handler().ServeHTTP(ossSetRec, ossSetReq)
+	ossSetBody := ossSetRec.Body.String()
+	if ossSetRec.Code != http.StatusOK || !strings.Contains(ossSetBody, `id="settings-rotate-rss-btn"`) || !strings.Contains(ossSetBody, `id="custom-panel"`) {
+		t.Fatalf("OSS /settings missing unlocked RSS or custom SettingsPanel (status=%d)", ossSetRec.Code)
 	}
-	shUpdated, err := st.GetUserByID(ctx, shUser.ID)
-	if err != nil {
-		t.Fatalf("GetUserByID self-hosted: %v", err)
+	for _, unwanted := range []string{"Self-Hosted Plan", "/settings/plan", "$24", "account-plan-badge"} {
+		if strings.Contains(ossSetBody, unwanted) {
+			t.Errorf("OSS /settings should not contain %q", unwanted)
+		}
 	}
-	if shUpdated.Plan != "pro" {
-		t.Fatalf("shUpdated.Plan = %q, want pro", shUpdated.Plan)
+	aboutRec := httptest.NewRecorder()
+	ossSrv.Handler().ServeHTTP(aboutRec, httptest.NewRequest(http.MethodGet, "/about", nil))
+	if aboutRec.Body.String() != "custom-about" {
+		t.Fatalf("custom AboutHandler = %q, want custom-about", aboutRec.Body.String())
+	}
+	termsRec := httptest.NewRecorder()
+	ossSrv.Handler().ServeHTTP(termsRec, httptest.NewRequest(http.MethodGet, "/terms", nil))
+	if termsRec.Body.String() != "custom-terms" {
+		t.Fatalf("custom TermsHandler = %q, want custom-terms", termsRec.Body.String())
 	}
 
 	// Settings form bodies larger than maxActionBodyBytes (64 KiB) return 413 Request Entity Too Large.
@@ -637,18 +682,6 @@ func TestAuthenticatedPagesWatchStateSettingsAndSelfHostedPlan(t *testing.T) {
 	srv.Handler().ServeHTTP(bigSaveRec, bigSaveReq)
 	if bigSaveRec.Code != http.StatusRequestEntityTooLarge {
 		t.Fatalf("oversized POST /settings = %d, want 413", bigSaveRec.Code)
-	}
-
-	oversizedPlanBody := "plan=pro&pad=" + strings.Repeat("b", maxActionBodyBytes+1024)
-	bigPlanReq := httptest.NewRequest(http.MethodPost, "/settings/plan", strings.NewReader(oversizedPlanBody))
-	bigPlanReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	bigPlanReq.Header.Set("X-CSRF-Token", shCSRFToken)
-	bigPlanReq.AddCookie(shSess)
-	bigPlanReq.AddCookie(shCSRFCookie)
-	bigPlanRec := httptest.NewRecorder()
-	shSrv.Handler().ServeHTTP(bigPlanRec, bigPlanReq)
-	if bigPlanRec.Code != http.StatusRequestEntityTooLarge {
-		t.Fatalf("oversized POST /settings/plan = %d, want 413", bigPlanRec.Code)
 	}
 }
 
@@ -683,6 +716,7 @@ func assertNoForbiddenStrings(t *testing.T, label, content string) {
 		"yesterfeed_data",
 		"brief.md",
 		"handoff.md",
+		"$24",
 	} {
 		if strings.Contains(lower, needle) {
 			t.Fatalf("%s contains forbidden string %q", label, needle)

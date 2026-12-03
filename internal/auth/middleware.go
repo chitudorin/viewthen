@@ -3,6 +3,8 @@ package auth
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -50,6 +52,14 @@ func SessionIDFromContext(ctx context.Context) (string, bool) {
 // LoadSession loads the user for a valid vt_session cookie into the request context
 // and throttles TouchUserActivity updates to once per hour.
 func LoadSession(sessions SessionStore) func(http.Handler) http.Handler {
+	return LoadSessionWithLogger(sessions, nil)
+}
+
+// LoadSessionWithLogger behaves like LoadSession and logs unexpected store errors to logger.
+func LoadSessionWithLogger(sessions SessionStore, logger *slog.Logger) func(http.Handler) http.Handler {
+	if logger == nil {
+		logger = slog.Default()
+	}
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if sessions == nil {
@@ -66,12 +76,17 @@ func LoadSession(sessions SessionStore) func(http.Handler) http.Handler {
 			sessionID := HashSessionToken(cookie.Value)
 			user, err := sessions.GetSessionUser(r.Context(), sessionID)
 			if err != nil {
+				if !errors.Is(err, store.ErrNotFound) {
+					logger.Error("load session failed", "err", err)
+				}
 				next.ServeHTTP(w, r)
 				return
 			}
 
 			if time.Since(user.LastActiveAt) > activityTouchInterval {
-				_ = sessions.TouchUserActivity(r.Context(), user.ID)
+				if err := sessions.TouchUserActivity(r.Context(), user.ID); err != nil {
+					logger.Warn("touch user activity failed", "user_id", user.ID, "err", err)
+				}
 			}
 
 			ctx := WithUser(r.Context(), user)

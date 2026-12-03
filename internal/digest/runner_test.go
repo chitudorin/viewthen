@@ -19,8 +19,29 @@ import (
 	"github.com/chitudorin/viewthen/internal/auth"
 	"github.com/chitudorin/viewthen/internal/db"
 	"github.com/chitudorin/viewthen/internal/discovery"
+	"github.com/chitudorin/viewthen/internal/entitlements"
 	"github.com/chitudorin/viewthen/internal/store"
 )
+
+func testDigestPlanPolicy() entitlements.Policy {
+	return entitlements.PolicyFunc(func(_ context.Context, u entitlements.UserInfo) entitlements.Entitlement {
+		if strings.EqualFold(strings.TrimSpace(u.Plan), "pro") {
+			return entitlements.Entitlement{
+				PlanLabel:    "Pro",
+				IsPaid:       true,
+				ChannelCap:   500,
+				CanUseRSS:    true,
+				CanUseDigest: true,
+				JobPriority:  1,
+			}
+		}
+		return entitlements.Entitlement{
+			PlanLabel:   "Free",
+			ChannelCap:  20,
+			JobPriority: 2,
+		}
+	})
+}
 
 const (
 	defaultTestDatabaseURL = "postgres://viewthen:viewthen@127.0.0.1:5432/viewthen_test?sslmode=disable"
@@ -304,14 +325,14 @@ func TestRunnerIntegration_MailpitAndPostgres(t *testing.T) {
 	}
 	secret := "integration-test-session-secret"
 
-	// 1. Hosted mode RunOnce: Pro user gets emailed, inactive user paused, empty user logged skipped_empty, free user excluded.
+	// 1. Capped policy RunOnce: Pro user gets emailed, inactive user paused, empty user logged skipped_empty, free user excluded.
 	rHosted := NewRunner(RunnerConfig{
 		Store:         st,
 		Discovery:     discSvc,
 		Mailer:        mailer,
 		AppBaseURL:    "https://viewthen.example.com",
 		SessionSecret: secret,
-		SelfHosted:    false,
+		Policy:        testDigestPlanPolicy(),
 		Now:           func() time.Time { return now },
 	})
 
@@ -383,25 +404,24 @@ func TestRunnerIntegration_MailpitAndPostgres(t *testing.T) {
 		t.Fatalf("pro user Mailpit count after second run = %d, want 1", len(msgs))
 	}
 
-	// 5. Self-hosted mode includes Free user!
-	rSelfHosted := NewRunner(RunnerConfig{
+	// 5. Default nil policy includes Free user!
+	rUnlimited := NewRunner(RunnerConfig{
 		Store:         st,
 		Discovery:     discSvc,
 		Mailer:        mailer,
 		AppBaseURL:    "https://viewthen.example.com",
 		SessionSecret: secret,
-		SelfHosted:    true,
 		Now:           func() time.Time { return now },
 	})
-	statsSH, err := rSelfHosted.RunOnce(ctx)
+	statsSH, err := rUnlimited.RunOnce(ctx)
 	if err != nil {
-		t.Fatalf("RunOnce self-hosted: %v", err)
+		t.Fatalf("RunOnce unlimited: %v", err)
 	}
 	if statsSH.Sent != 1 {
-		t.Fatalf("self-hosted statsSH.Sent = %d, want 1 (free user)", statsSH.Sent)
+		t.Fatalf("unlimited statsSH.Sent = %d, want 1 (free user)", statsSH.Sent)
 	}
 	if msgs := fetchMailpitMessagesForRecipient(t, mailpitAPI, freeEmail); len(msgs) != 1 {
-		t.Fatalf("free user Mailpit count in self-hosted mode = %d, want 1", len(msgs))
+		t.Fatalf("free user Mailpit count in unlimited mode = %d, want 1", len(msgs))
 	}
 
 	// 6. HTTPHandler integration: preview, sample (+429 on 4th), GET/POST unsubscribe.
@@ -411,7 +431,7 @@ func TestRunnerIntegration_MailpitAndPostgres(t *testing.T) {
 		Mailer:        mailer,
 		AppBaseURL:    "https://viewthen.example.com",
 		SessionSecret: secret,
-		SelfHosted:    false,
+		Policy:        testDigestPlanPolicy(),
 		Now:           func() time.Time { return now },
 	})
 

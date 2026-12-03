@@ -59,6 +59,8 @@ func (h *Handler) handleImportPreview(w http.ResponseWriter, r *http.Request) {
 	preview, err := h.svc.PreviewImport(r.Context(), user, reader)
 	if err != nil {
 		switch {
+		case errors.Is(err, ErrRateLimited):
+			writeJSONError(w, http.StatusTooManyRequests, "rate limit exceeded; please try again shortly")
 		case errors.Is(err, takeout.ErrInputTooLarge):
 			writeJSONError(w, http.StatusRequestEntityTooLarge, err.Error())
 		case errors.Is(err, takeout.ErrTooManyRows):
@@ -227,6 +229,10 @@ func (h *Handler) writeServiceError(w http.ResponseWriter, err error, fallback s
 		return
 	}
 
+	if errors.Is(err, ErrRateLimited) {
+		writeJSONError(w, http.StatusTooManyRequests, "rate limit exceeded; please try again shortly")
+		return
+	}
 	if errors.Is(err, ErrInvalidChannelID) || errors.Is(err, ErrInvalidSwapChannelID) || errors.Is(err, ErrNoChannels) {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return

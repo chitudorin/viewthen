@@ -24,7 +24,8 @@ func clearConfigEnv(t *testing.T) {
 		"MAIL_FROM",
 		"MAIL_PROVIDER",
 		"AWS_REGION",
-		"SELF_HOSTED",
+		"DEV_LOGIN",
+		"MAX_USER_CHANNELS",
 		"MAX_BACKFILL_PAGES",
 		"MAX_CHANNEL_VIDEOS",
 		"DAILY_QUOTA_LIMIT",
@@ -70,8 +71,11 @@ func TestLoadDefaultsWithoutDotenv(t *testing.T) {
 	if cfg.SMTPPort != 587 {
 		t.Errorf("SMTPPort = %d, want 587", cfg.SMTPPort)
 	}
-	if cfg.SelfHosted {
-		t.Errorf("SelfHosted = true, want false")
+	if cfg.DevLogin {
+		t.Errorf("DevLogin = true, want false")
+	}
+	if cfg.MaxUserChannels != 0 {
+		t.Errorf("MaxUserChannels = %d, want 0", cfg.MaxUserChannels)
 	}
 	if cfg.CookieSecure {
 		t.Errorf("CookieSecure = true, want false for http://")
@@ -89,7 +93,8 @@ PORT=9090
 export SESSION_SECRET='secret-from-dotenv'
 DATABASE_URL=postgres://user:pass@db:5432/viewthen # inline comment
 MAIL_PROVIDER=SES
-SELF_HOSTED=true
+DEV_LOGIN=true
+MAX_USER_CHANNELS=42
 MAX_BACKFILL_PAGES=50
 `
 	if err := os.WriteFile(envPath, []byte(content), 0o600); err != nil {
@@ -123,8 +128,11 @@ MAX_BACKFILL_PAGES=50
 	if cfg.MailProvider != "ses" {
 		t.Errorf("MailProvider = %q, want ses", cfg.MailProvider)
 	}
-	if !cfg.SelfHosted {
-		t.Errorf("SelfHosted = false, want true")
+	if !cfg.DevLogin {
+		t.Errorf("DevLogin = false, want true")
+	}
+	if cfg.MaxUserChannels != 42 {
+		t.Errorf("MaxUserChannels = %d, want 42", cfg.MaxUserChannels)
 	}
 	if cfg.MaxBackfillPages != 50 {
 		t.Errorf("MaxBackfillPages = %d, want 50", cfg.MaxBackfillPages)
@@ -161,7 +169,7 @@ func TestLoadAndValidateGoogleOAuthTrimming(t *testing.T) {
 
 	cfg.AppBaseURL = "https://viewthen.com"
 	cfg.Port = 8080
-	cfg.SessionSecret = "secret"
+	cfg.SessionSecret = "0123456789abcdef0123456789abcdef"
 	cfg.DatabaseURL = "postgres://viewthen:viewthen@localhost:5432/viewthen"
 	cfg.MaxBackfillPages = 200
 	cfg.MaxChannelVideos = 10000
@@ -191,9 +199,14 @@ func TestLoadParseErrors(t *testing.T) {
 			wantErr: "SMTP_PORT must be an integer",
 		},
 		{
-			name:    "invalid self hosted bool",
-			envVars: map[string]string{"SELF_HOSTED": "maybe"},
-			wantErr: "SELF_HOSTED must be a boolean",
+			name:    "invalid dev login bool",
+			envVars: map[string]string{"DEV_LOGIN": "maybe"},
+			wantErr: "DEV_LOGIN must be a boolean",
+		},
+		{
+			name:    "invalid max user channels",
+			envVars: map[string]string{"MAX_USER_CHANNELS": "many"},
+			wantErr: "MAX_USER_CHANNELS must be an integer",
 		},
 		{
 			name:    "invalid max backfill pages",
@@ -242,7 +255,7 @@ func TestValidate(t *testing.T) {
 		return Config{
 			AppBaseURL:       "https://viewthen.com",
 			Port:             8080,
-			SessionSecret:    "a-secret",
+			SessionSecret:    "0123456789abcdef0123456789abcdef",
 			DatabaseURL:      "postgres://viewthen:viewthen@localhost:5432/viewthen",
 			YouTubeAPIKey:    "yt-key",
 			SMTPHost:         "localhost",
@@ -351,6 +364,67 @@ func TestValidate(t *testing.T) {
 			if !strings.Contains(err.Error(), want) {
 				t.Errorf("error %q missing %q", err.Error(), want)
 			}
+		}
+	})
+
+	t.Run("session secret hardening", func(t *testing.T) {
+		for _, tc := range []struct {
+			name    string
+			secret  string
+			dev     bool
+			wantErr string
+		}{
+			{"too short", "short-secret", false, "at least 32"},
+			{"placeholder", "replace-with-a-long-random-secret", false, "placeholder"},
+			{"placeholder even with dev login", "replace-with-a-long-random-secret", true, "placeholder"},
+			{"dev default rejected when dev login off", "dev-session-secret-change-in-production", false, "default development secret"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				cfg := validBase()
+				cfg.SessionSecret = tc.secret
+				cfg.DevLogin = tc.dev
+				if tc.dev {
+					cfg.AppBaseURL = "http://localhost:8080"
+				}
+				err := cfg.Validate("serve")
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("Validate(serve) = %v, want %q", err, tc.wantErr)
+				}
+			})
+		}
+
+		cfg := validBase()
+		cfg.AppBaseURL = "http://localhost:8080"
+		cfg.DevLogin = true
+		cfg.SessionSecret = "dev-session-secret-change-in-production"
+		if err := cfg.Validate("serve"); err != nil {
+			t.Fatalf("Validate(serve) with DevLogin=true and dev secret failed: %v", err)
+		}
+	})
+
+	t.Run("dev login loopback enforcement", func(t *testing.T) {
+		for _, host := range []string{"http://localhost:8080", "http://127.0.0.1:8080", "http://[::1]:8080"} {
+			cfg := validBase()
+			cfg.AppBaseURL = host
+			cfg.DevLogin = true
+			if err := cfg.Validate("serve"); err != nil {
+				t.Errorf("Validate(serve) for loopback %q unexpected error: %v", host, err)
+			}
+		}
+
+		cfg := validBase()
+		cfg.AppBaseURL = "https://viewthen.com"
+		cfg.DevLogin = true
+		if err := cfg.Validate("serve"); err == nil || !strings.Contains(err.Error(), "localhost") {
+			t.Fatalf("Validate(serve) on non-loopback with DevLogin=true = %v, want localhost error", err)
+		}
+	})
+
+	t.Run("max user channels non-negative", func(t *testing.T) {
+		cfg := validBase()
+		cfg.MaxUserChannels = -1
+		if err := cfg.Validate("serve"); err == nil || !strings.Contains(err.Error(), "MAX_USER_CHANNELS") {
+			t.Fatalf("Validate(serve) with negative MaxUserChannels = %v, want MAX_USER_CHANNELS error", err)
 		}
 	})
 }

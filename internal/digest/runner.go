@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
 	"github.com/chitudorin/viewthen/internal/discovery"
+	"github.com/chitudorin/viewthen/internal/entitlements"
 	"github.com/chitudorin/viewthen/internal/store"
 	"github.com/chitudorin/viewthen/internal/timeproj"
 )
@@ -21,7 +23,7 @@ const (
 // Store defines the persistence operations required by Runner and HTTPHandler.
 type Store interface {
 	PauseInactiveDigestUsers(ctx context.Context, now time.Time, inactiveDays int) (int64, error)
-	ListDigestEligibleUsers(ctx context.Context, selfHosted bool) ([]store.User, error)
+	ListDigestEligibleUsers(ctx context.Context) ([]store.User, error)
 	HasDailyDigestLog(ctx context.Context, userID int64, date time.Time) (bool, error)
 	ListUserFeedVideos(ctx context.Context, q store.FeedQuery) ([]store.FeedVideo, error)
 	RecordDigestLog(ctx context.Context, entry store.DigestLog) (store.DigestLog, error)
@@ -38,14 +40,15 @@ type DiscoveryProvider interface {
 	Preview(ctx context.Context, userID int64, projected timeproj.ProjectedDate) ([]discovery.Recommendation, error)
 }
 
-// RunnerConfig configures the hourly Pro / self-hosted daily digest Runner.
+// RunnerConfig configures the hourly daily digest Runner.
 type RunnerConfig struct {
 	Store         RunnerStore
 	Discovery     DiscoveryProvider
 	Mailer        Mailer
 	AppBaseURL    string
 	SessionSecret string
-	SelfHosted    bool
+	Policy        entitlements.Policy
+	Logger        *slog.Logger
 	Now           func() time.Time
 }
 
@@ -67,7 +70,8 @@ type Runner struct {
 	mailer        Mailer
 	appBaseURL    string
 	sessionSecret string
-	selfHosted    bool
+	policy        entitlements.Policy
+	logger        *slog.Logger
 	now           func() time.Time
 }
 
@@ -77,13 +81,18 @@ func NewRunner(cfg RunnerConfig) *Runner {
 	if nowFn == nil {
 		nowFn = time.Now
 	}
+	logger := cfg.Logger
+	if logger == nil {
+		logger = slog.Default()
+	}
 	return &Runner{
 		store:         cfg.Store,
 		discovery:     cfg.Discovery,
 		mailer:        cfg.Mailer,
 		appBaseURL:    strings.TrimRight(strings.TrimSpace(cfg.AppBaseURL), "/"),
 		sessionSecret: cfg.SessionSecret,
-		selfHosted:    cfg.SelfHosted,
+		policy:        cfg.Policy,
+		logger:        logger,
 		now:           nowFn,
 	}
 }
@@ -109,23 +118,32 @@ func (r *Runner) RunOnce(ctx context.Context) (RunStats, error) {
 	}
 	stats.PausedUsers = paused
 
-	users, err := r.store.ListDigestEligibleUsers(ctx, r.selfHosted)
+	users, err := r.store.ListDigestEligibleUsers(ctx)
 	if err != nil {
 		return stats, fmt.Errorf("list digest eligible users: %w", err)
 	}
-	stats.EligibleUsers = len(users)
 
 	for _, user := range users {
 		if ctx.Err() != nil {
 			return stats, ctx.Err()
 		}
-		r.processUser(ctx, now, user, &stats)
+		ent := entitlements.Resolve(ctx, r.policy, entitlements.UserInfo{
+			ID:          user.ID,
+			Email:       user.Email,
+			DisplayName: user.DisplayName,
+			Plan:        user.Plan,
+		})
+		if !ent.CanUseDigest {
+			continue
+		}
+		stats.EligibleUsers++
+		r.processUser(ctx, now, user, ent.ChannelCap, &stats)
 	}
 
 	return stats, nil
 }
 
-func (r *Runner) processUser(ctx context.Context, now time.Time, user store.User, stats *RunStats) {
+func (r *Runner) processUser(ctx context.Context, now time.Time, user store.User, channelCap int, stats *RunStats) {
 	loc := timeproj.ParseLocation(user.Timezone)
 	userNow := now.In(loc)
 	if userNow.Hour() != int(user.DigestHour) {
@@ -136,6 +154,7 @@ func (r *Runner) processUser(ctx context.Context, now time.Time, user store.User
 	localDate := time.Date(userNow.Year(), userNow.Month(), userNow.Day(), 0, 0, 0, 0, time.UTC)
 	logged, err := r.store.HasDailyDigestLog(ctx, user.ID, localDate)
 	if err != nil {
+		r.logger.Error("digest check daily log failed", "user_id", user.ID, "err", err)
 		stats.Failed++
 		return
 	}
@@ -149,11 +168,12 @@ func (r *Runner) processUser(ctx context.Context, now time.Time, user store.User
 		UserID:     user.ID,
 		StartUTC:   today.StartUTC,
 		EndUTC:     today.EndUTC,
-		ChannelCap: store.ChannelCapForUser(user, r.selfHosted),
+		ChannelCap: channelCap,
 		Filter:     "all",
 		Limit:      maxDigestVideos,
 	})
 	if err != nil {
+		r.logger.Error("digest list feed videos failed", "user_id", user.ID, "err", err)
 		stats.Failed++
 		return
 	}
@@ -214,6 +234,7 @@ func (r *Runner) processUser(ctx context.Context, now time.Time, user store.User
 		UnsubscribeURL: unsubURL,
 	})
 	if sendErr != nil {
+		r.logger.Error("digest send email failed", "user_id", user.ID, "err", sendErr)
 		_, _ = r.store.RecordDigestLog(ctx, store.DigestLog{
 			UserID:       user.ID,
 			DigestDate:   localDate,

@@ -156,7 +156,7 @@
     <div class="yt-card side-card">
       <div class="side-card-header">
         <h3>RSS &amp; Email</h3>
-        <span class="side-plan-meta">{{.PlanLabel}}</span>
+        {{if .PlanLabel}}<span class="side-plan-meta">{{.PlanLabel}}</span>{{end}}
       </div>
 
       {{if .CanUseRSS}}

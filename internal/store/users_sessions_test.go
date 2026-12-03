@@ -180,6 +180,23 @@ func TestUsersRepository(t *testing.T) {
 		t.Fatalf("expected ErrAccountConflict for conflicting google_sub, got %v", err)
 	}
 
+	// Email-only upsert (empty GoogleSub) MUST NOT overwrite or sign into an existing Google-linked account.
+	if _, err := s.UpsertGoogleUser(ctx, UpsertGoogleUserParams{
+		GoogleSub:   "",
+		Email:       "alice+new@example.com",
+		DisplayName: "Dev Takeover",
+		AvatarURL:   "",
+	}); !errors.Is(err, ErrAccountConflict) {
+		t.Fatalf("expected ErrAccountConflict for email-only upsert on Google-linked account, got %v", err)
+	}
+	afterConflict, err := s.GetUserByID(ctx, created.ID)
+	if err != nil {
+		t.Fatalf("GetUserByID after email-only conflict: %v", err)
+	}
+	if afterConflict.DisplayName != "Alice Updated" || afterConflict.AvatarURL != "https://example.com/a2.png" || afterConflict.GoogleSub != "sub-123" {
+		t.Fatalf("Google-linked user modified on conflict: %+v", afterConflict)
+	}
+
 	// Local user (NULL google_sub) can later be linked to a Google sub.
 	localUser, err := s.UpsertGoogleUser(ctx, UpsertGoogleUserParams{
 		Email:       "local@example.com",

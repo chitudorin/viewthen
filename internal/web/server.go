@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"html/template"
+	"log/slog"
 	"net"
 	"net/http"
 	"time"
@@ -13,6 +14,7 @@ import (
 	"github.com/chitudorin/viewthen/internal/auth"
 	"github.com/chitudorin/viewthen/internal/digest"
 	"github.com/chitudorin/viewthen/internal/discovery"
+	"github.com/chitudorin/viewthen/internal/entitlements"
 	"github.com/chitudorin/viewthen/internal/rss"
 	"github.com/chitudorin/viewthen/internal/store"
 	"github.com/chitudorin/viewthen/internal/subscriptions"
@@ -32,22 +34,29 @@ type ReadinessFunc func(ctx context.Context) error
 
 // ServerConfig configures the HTTP server.
 type ServerConfig struct {
-	Addr            string
-	AppBaseURL      string
-	ReadinessCheck  ReadinessFunc
-	ShutdownTimeout time.Duration
-	Store           auth.AuthStore
-	FeedStore       FeedStore
-	RSSStore        rss.Store
-	DigestStore     digest.Store
-	Mailer          digest.Mailer
-	Discovery       *discovery.Service
-	Subscriptions   *subscriptions.Service
-	SessionSecret   string
-	CookieSecure    bool
-	SelfHosted      bool
-	GoogleOAuth     auth.GoogleOAuthConfig
-	Now             func() time.Time
+	Addr               string
+	AppBaseURL         string
+	ReadinessCheck     ReadinessFunc
+	ShutdownTimeout    time.Duration
+	Store              auth.AuthStore
+	FeedStore          FeedStore
+	RSSStore           rss.Store
+	DigestStore        digest.Store
+	Mailer             digest.Mailer
+	Discovery          *discovery.Service
+	Subscriptions      *subscriptions.Service
+	SessionSecret      string
+	CookieSecure       bool
+	DevLogin           bool
+	Policy             entitlements.Policy
+	Logger             *slog.Logger
+	SettingsPanel      func(ctx context.Context, r *http.Request, user store.User) template.HTML
+	RegisterAppRoutes  func(mux *http.ServeMux, requireAuth func(http.Handler) http.Handler)
+	RegisterRootRoutes func(mux *http.ServeMux)
+	AboutHandler       http.Handler
+	TermsHandler       http.Handler
+	GoogleOAuth        auth.GoogleOAuthConfig
+	Now                func() time.Time
 }
 
 // Server wraps an http.Server with ViewThen routes and lifecycle management.
@@ -58,7 +67,10 @@ type Server struct {
 	shutdownTimeout time.Duration
 	sessionSecret   string
 	appBaseURL      string
-	selfHosted      bool
+	devLogin        bool
+	policy          entitlements.Policy
+	logger          *slog.Logger
+	settingsPanel   func(ctx context.Context, r *http.Request, user store.User) template.HTML
 	feedStore       FeedStore
 	discovery       *discovery.Service
 	templates       map[string]*template.Template
@@ -105,12 +117,20 @@ func NewServer(cfg ServerConfig) *Server {
 		}
 	}
 
+	logger := cfg.Logger
+	if logger == nil {
+		logger = slog.Default()
+	}
+
 	s := &Server{
 		readinessCheck:  cfg.ReadinessCheck,
 		shutdownTimeout: shutdownTimeout,
 		sessionSecret:   cfg.SessionSecret,
 		appBaseURL:      cfg.AppBaseURL,
-		selfHosted:      cfg.SelfHosted,
+		devLogin:        cfg.DevLogin,
+		policy:          cfg.Policy,
+		logger:          logger,
+		settingsPanel:   cfg.SettingsPanel,
 		feedStore:       feedStore,
 		discovery:       discSvc,
 		templates:       loadPageTemplates(),
@@ -122,7 +142,7 @@ func NewServer(cfg ServerConfig) *Server {
 		Store:         cfg.Store,
 		SessionSecret: cfg.SessionSecret,
 		CookieSecure:  cfg.CookieSecure,
-		SelfHosted:    cfg.SelfHosted,
+		DevLogin:      cfg.DevLogin,
 		Google:        cfg.GoogleOAuth,
 		Now:           nowFn,
 	})
@@ -130,11 +150,19 @@ func NewServer(cfg ServerConfig) *Server {
 
 	// Public pages & assets
 	appMux.HandleFunc("GET /{$}", s.handleLanding)
-	appMux.HandleFunc("GET /about", s.handleAboutPage)
+	if cfg.AboutHandler != nil {
+		appMux.Handle("GET /about", cfg.AboutHandler)
+	} else {
+		appMux.HandleFunc("GET /about", s.handleAboutPage)
+	}
 	appMux.HandleFunc("GET /era", s.handleEraQueryRedirect)
 	appMux.HandleFunc("GET /era/{year}", s.handleEraRedirect)
 	appMux.HandleFunc("GET /privacy", s.handlePrivacyPage)
-	appMux.HandleFunc("GET /terms", s.handleTermsPage)
+	if cfg.TermsHandler != nil {
+		appMux.Handle("GET /terms", cfg.TermsHandler)
+	} else {
+		appMux.HandleFunc("GET /terms", s.handleTermsPage)
+	}
 	appMux.Handle("GET /static/", http.StripPrefix("/static/", staticHandler()))
 	appMux.HandleFunc("GET /favicon.ico", s.handleStaticFile("static/favicon.svg", "image/svg+xml"))
 	appMux.HandleFunc("GET /favicon.svg", s.handleStaticFile("static/favicon.svg", "image/svg+xml"))
@@ -145,9 +173,6 @@ func NewServer(cfg ServerConfig) *Server {
 	appMux.Handle("GET /settings", auth.RequireAuth(http.HandlerFunc(s.handleSettingsPage)))
 	appMux.Handle("POST /settings", auth.RequireAuth(http.HandlerFunc(s.handleSettingsSave)))
 	appMux.Handle("POST /settings/rss/rotate", auth.RequireAuth(http.HandlerFunc(s.handleRotateRSSToken)))
-	if cfg.SelfHosted {
-		appMux.Handle("POST /settings/plan", auth.RequireAuth(http.HandlerFunc(s.handleSettingsPlan)))
-	}
 	appMux.Handle("POST /api/watch-state", auth.RequireAuth(http.HandlerFunc(s.handleWatchState)))
 	appMux.Handle("POST /api/watch-later", auth.RequireAuth(http.HandlerFunc(s.handleWatchLater)))
 	appMux.Handle("POST /api/preferences/year", auth.RequireAuth(http.HandlerFunc(s.handleUpdateYear)))
@@ -156,8 +181,9 @@ func NewServer(cfg ServerConfig) *Server {
 	if subSvc == nil {
 		if subStore, ok := cfg.Store.(subscriptions.Store); ok {
 			subSvc = subscriptions.NewService(subscriptions.Config{
-				Store:      subStore,
-				SelfHosted: cfg.SelfHosted,
+				Store:  subStore,
+				Policy: cfg.Policy,
+				Now:    nowFn,
 			})
 		}
 	}
@@ -184,12 +210,17 @@ func NewServer(cfg ServerConfig) *Server {
 			Mailer:        cfg.Mailer,
 			AppBaseURL:    cfg.AppBaseURL,
 			SessionSecret: cfg.SessionSecret,
-			SelfHosted:    cfg.SelfHosted,
+			Policy:        cfg.Policy,
+			Logger:        logger,
 			Now:           nowFn,
 		}).RegisterRoutes(appMux, auth.RequireAuth)
 	}
 
-	protectedApp := auth.LoadSession(cfg.Store)(auth.CSRFMiddleware(cfg.SessionSecret, cfg.CookieSecure)(appMux))
+	if cfg.RegisterAppRoutes != nil {
+		cfg.RegisterAppRoutes(appMux, auth.RequireAuth)
+	}
+
+	protectedApp := auth.LoadSessionWithLogger(cfg.Store, logger)(auth.CSRFMiddleware(cfg.SessionSecret, cfg.CookieSecure)(appMux))
 
 	rootMux := http.NewServeMux()
 	rootMux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
@@ -204,16 +235,21 @@ func NewServer(cfg ServerConfig) *Server {
 		rss.NewHandler(rss.HandlerConfig{
 			Store:      rssStore,
 			AppBaseURL: cfg.AppBaseURL,
-			SelfHosted: cfg.SelfHosted,
+			Policy:     cfg.Policy,
+			Logger:     logger,
 			Now:        nowFn,
 		}).RegisterRoutes(rootMux)
 	}
+	if cfg.RegisterRootRoutes != nil {
+		cfg.RegisterRootRoutes(rootMux)
+	}
 	rootMux.Handle("/", protectedApp)
 
-	s.handler = rootMux
+	loggedHandler := requestLoggingMiddleware(logger, rootMux)
+	s.handler = loggedHandler
 	s.httpServer = &http.Server{
 		Addr:              addr,
-		Handler:           rootMux,
+		Handler:           loggedHandler,
 		ReadHeaderTimeout: defaultReadHeaderTimeout,
 		ReadTimeout:       defaultReadTimeout,
 		WriteTimeout:      defaultWriteTimeout,
@@ -222,6 +258,55 @@ func NewServer(cfg ServerConfig) *Server {
 	}
 
 	return s
+}
+
+type statusResponseWriter struct {
+	http.ResponseWriter
+	status      int
+	wroteHeader bool
+}
+
+func (w *statusResponseWriter) WriteHeader(code int) {
+	if !w.wroteHeader {
+		w.status = code
+		w.wroteHeader = true
+	}
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *statusResponseWriter) Write(b []byte) (int, error) {
+	if !w.wroteHeader {
+		w.status = http.StatusOK
+		w.wroteHeader = true
+	}
+	return w.ResponseWriter.Write(b)
+}
+
+func (w *statusResponseWriter) Unwrap() http.ResponseWriter {
+	return w.ResponseWriter
+}
+
+func requestLoggingMiddleware(logger *slog.Logger, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
+		srw := &statusResponseWriter{ResponseWriter: w, status: http.StatusOK}
+		next.ServeHTTP(srw, r)
+		dur := time.Since(start)
+		attrs := []any{
+			"method", r.Method,
+			"path", r.URL.Path,
+			"status", srw.status,
+			"duration_ms", dur.Milliseconds(),
+		}
+		switch {
+		case srw.status >= http.StatusInternalServerError:
+			logger.Error("http request", attrs...)
+		case r.URL.Path == "/healthz":
+			logger.Debug("http request", attrs...)
+		default:
+			logger.Info("http request", attrs...)
+		}
+	})
 }
 
 // Handler returns the root HTTP handler.
