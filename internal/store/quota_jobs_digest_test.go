@@ -414,22 +414,13 @@ func TestDigestEligibilityPauseAndDisable(t *testing.T) {
 		t.Fatalf("expected proInactive to be paused and disabled, got %+v", inactiveAfter)
 	}
 
-	// Hosted mode: only active unpaused Pro user is eligible.
-	hostedUsers, err := s.ListDigestEligibleUsers(ctx, false)
+	// All active, unpaused users with digest_enabled=true are returned; paused/inactive are excluded.
+	eligibleUsers, err := s.ListDigestEligibleUsers(ctx)
 	if err != nil {
-		t.Fatalf("ListDigestEligibleUsers(false): %v", err)
+		t.Fatalf("ListDigestEligibleUsers: %v", err)
 	}
-	if len(hostedUsers) != 1 || hostedUsers[0].ID != proActive.ID {
-		t.Fatalf("ListDigestEligibleUsers(false) = %+v, want only user %d", hostedUsers, proActive.ID)
-	}
-
-	// Self-hosted mode: Free active user is also eligible; paused/inactive are excluded.
-	selfHostedUsers, err := s.ListDigestEligibleUsers(ctx, true)
-	if err != nil {
-		t.Fatalf("ListDigestEligibleUsers(true): %v", err)
-	}
-	if len(selfHostedUsers) != 2 || selfHostedUsers[0].ID != proActive.ID || selfHostedUsers[1].ID != freeActive.ID {
-		t.Fatalf("ListDigestEligibleUsers(true) = %+v, want [%d, %d]", selfHostedUsers, proActive.ID, freeActive.ID)
+	if len(eligibleUsers) != 2 || eligibleUsers[0].ID != proActive.ID || eligibleUsers[1].ID != freeActive.ID {
+		t.Fatalf("ListDigestEligibleUsers = %+v, want [%d, %d]", eligibleUsers, proActive.ID, freeActive.ID)
 	}
 
 	if err := s.DisableUserDigest(ctx, proActive.ID); err != nil {

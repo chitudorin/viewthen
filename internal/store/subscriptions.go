@@ -9,12 +9,7 @@ import (
 	"github.com/chitudorin/viewthen/internal/timeproj"
 )
 
-const (
-	// FreeChannelCap is the maximum subscribed channels on the free plan.
-	FreeChannelCap = 20
-	// ProChannelCap is the maximum subscribed channels on the pro plan.
-	ProChannelCap = 500
-)
+const maxUserSuppliedTitleRunes = 200
 
 // ChannelImportInput specifies a channel ID and optional title for bulk import.
 type ChannelImportInput struct {
@@ -51,28 +46,16 @@ type IndexingStatus struct {
 	Summary  string `json:"summary"`
 }
 
-// CanUseProFeatures reports whether u has access to Pro features (either via plan or self-hosted mode).
-func CanUseProFeatures(u User, selfHosted bool) bool {
-	return selfHosted || strings.EqualFold(strings.TrimSpace(u.Plan), "pro")
-}
-
-// ChannelCapForUser returns the subscription cap for u (0 means unlimited when selfHosted is true).
-func ChannelCapForUser(u User, selfHosted bool) int {
-	if selfHosted {
-		return 0
+func truncateTitle(s string, maxRunes int) string {
+	s = strings.TrimSpace(s)
+	if maxRunes <= 0 || s == "" {
+		return ""
 	}
-	if strings.EqualFold(strings.TrimSpace(u.Plan), "pro") {
-		return ProChannelCap
+	runes := []rune(s)
+	if len(runes) <= maxRunes {
+		return s
 	}
-	return FreeChannelCap
-}
-
-// PriorityForUser returns the backfill job priority for u (1 for pro, 2 for free).
-func PriorityForUser(u User) int16 {
-	if strings.EqualFold(strings.TrimSpace(u.Plan), "pro") {
-		return 1
-	}
-	return 2
+	return strings.TrimSpace(string(runes[:maxRunes]))
 }
 
 // ErrChannelCapReached indicates a user has reached their subscription limit.
@@ -154,7 +137,7 @@ func (s *Store) SubscribeWithCap(ctx context.Context, userID int64, channelID st
 // enforcing channelCap under a user row lock.
 func (s *Store) SwapSubscriptionWithCap(ctx context.Context, userID int64, addChannelID, addTitle, removeChannelID string, channelCap int) error {
 	addChannelID = strings.TrimSpace(addChannelID)
-	addTitle = strings.TrimSpace(addTitle)
+	addTitle = truncateTitle(addTitle, maxUserSuppliedTitleRunes)
 	removeChannelID = strings.TrimSpace(removeChannelID)
 	if addChannelID == "" {
 		return errors.New("swap subscription: add channel_id is required")
@@ -207,7 +190,7 @@ func (s *Store) SwapSubscriptionWithCap(ctx context.Context, userID int64, addCh
 		VALUES ($1, $2, 'pending')
 		ON CONFLICT (id) DO UPDATE SET
 			title = CASE WHEN channels.title = '' AND EXCLUDED.title <> '' THEN EXCLUDED.title ELSE channels.title END,
-			updated_at = NOW()
+			updated_at = CASE WHEN channels.index_status = 'error' THEN channels.updated_at ELSE NOW() END
 	`, addChannelID, addTitle); err != nil {
 		return err
 	}
@@ -243,7 +226,7 @@ func (s *Store) BulkImportSubscriptions(ctx context.Context, userID int64, input
 		if id == "" {
 			continue
 		}
-		title := strings.TrimSpace(in.Title)
+		title := truncateTitle(in.Title, maxUserSuppliedTitleRunes)
 		if idx, exists := seen[id]; exists {
 			if unique[idx].Title == "" && title != "" {
 				unique[idx].Title = title
@@ -317,7 +300,7 @@ func (s *Store) BulkImportSubscriptions(ctx context.Context, userID int64, input
 			FROM UNNEST($1::text[], $2::text[]) AS t(id, title)
 			ON CONFLICT (id) DO UPDATE SET
 				title = CASE WHEN channels.title = '' AND EXCLUDED.title <> '' THEN EXCLUDED.title ELSE channels.title END,
-				updated_at = NOW()
+				updated_at = CASE WHEN channels.index_status = 'error' THEN channels.updated_at ELSE NOW() END
 		`, addIDs, addTitles); err != nil {
 			return ImportResult{}, err
 		}
@@ -338,7 +321,14 @@ func (s *Store) BulkImportSubscriptions(ctx context.Context, userID int64, input
 			SELECT c.id, 'backfill', $2, $3, 'queued'
 			FROM channels c
 			WHERE c.id = ANY($1::text[])
-			  AND c.index_status IN ('pending', 'indexing', 'error')
+			  AND (
+			      c.index_status IN ('pending', 'indexing')
+			      OR (
+			          c.index_status = 'error'
+			          AND c.last_error <> 'channel not found on YouTube'
+			          AND c.updated_at < NOW() - INTERVAL '24 hours'
+			      )
+			  )
 			ON CONFLICT (channel_id, job_type) WHERE status IN ('queued', 'running')
 			DO UPDATE SET
 				priority = LEAST(index_jobs.priority, EXCLUDED.priority),

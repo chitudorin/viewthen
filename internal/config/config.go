@@ -37,7 +37,8 @@ type Config struct {
 	MailFrom           string
 	MailProvider       string
 	AWSRegion          string
-	SelfHosted         bool
+	DevLogin           bool
+	MaxUserChannels    int
 	MaxBackfillPages   int
 	MaxChannelVideos   int
 	DailyQuotaLimit    int
@@ -102,11 +103,17 @@ func Load(envFiles ...string) (Config, error) {
 	}
 	cfg.SMTPPort = smtpPort
 
-	selfHosted, err := parseBoolOrDefault("SELF_HOSTED", lookup("SELF_HOSTED"), false)
+	devLogin, err := parseBoolOrDefault("DEV_LOGIN", lookup("DEV_LOGIN"), false)
 	if err != nil {
 		parseErrs = append(parseErrs, err)
 	}
-	cfg.SelfHosted = selfHosted
+	cfg.DevLogin = devLogin
+
+	maxUserChannels, err := parseIntOrDefault("MAX_USER_CHANNELS", lookup("MAX_USER_CHANNELS"), 0)
+	if err != nil {
+		parseErrs = append(parseErrs, err)
+	}
+	cfg.MaxUserChannels = maxUserChannels
 
 	maxBackfill, err := parseIntOrDefault("MAX_BACKFILL_PAGES", lookup("MAX_BACKFILL_PAGES"), defaultMaxBackfillPages)
 	if err != nil {
@@ -154,6 +161,9 @@ func (c Config) Validate(cmd string) error {
 	if strings.TrimSpace(c.DatabaseURL) == "" {
 		errs = append(errs, errors.New("DATABASE_URL is required"))
 	}
+	if c.MaxUserChannels < 0 {
+		errs = append(errs, fmt.Errorf("MAX_USER_CHANNELS must be non-negative, got %d", c.MaxUserChannels))
+	}
 	if c.MaxBackfillPages <= 0 {
 		errs = append(errs, fmt.Errorf("MAX_BACKFILL_PAGES must be positive, got %d", c.MaxBackfillPages))
 	}
@@ -169,8 +179,13 @@ func (c Config) Validate(cmd string) error {
 		if c.Port < 1 || c.Port > 65535 {
 			errs = append(errs, fmt.Errorf("PORT must be between 1 and 65535, got %d", c.Port))
 		}
-		if strings.TrimSpace(c.SessionSecret) == "" {
-			errs = append(errs, errors.New("SESSION_SECRET is required"))
+		if err := validateSessionSecret(c.SessionSecret, c.DevLogin); err != nil {
+			errs = append(errs, err)
+		}
+		if c.DevLogin {
+			if err := validateDevLoginBaseURL(c.AppBaseURL); err != nil {
+				errs = append(errs, err)
+			}
 		}
 		if (strings.TrimSpace(c.GoogleClientID) != "") != (strings.TrimSpace(c.GoogleClientSecret) != "") {
 			errs = append(errs, errors.New("GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET must both be set when configuring Google OAuth"))
@@ -180,8 +195,8 @@ func (c Config) Validate(cmd string) error {
 			errs = append(errs, errors.New("YOUTUBE_API_KEY is required"))
 		}
 	case "digest":
-		if strings.TrimSpace(c.SessionSecret) == "" {
-			errs = append(errs, errors.New("SESSION_SECRET is required"))
+		if err := validateSessionSecret(c.SessionSecret, c.DevLogin); err != nil {
+			errs = append(errs, err)
 		}
 		if strings.TrimSpace(c.MailFrom) == "" {
 			errs = append(errs, errors.New("MAIL_FROM is required"))
@@ -204,6 +219,37 @@ func (c Config) Validate(cmd string) error {
 	}
 
 	return errors.Join(errs...)
+}
+
+func validateSessionSecret(secret string, allowDevDefault bool) error {
+	trimmed := strings.TrimSpace(secret)
+	if trimmed == "" {
+		return errors.New("SESSION_SECRET is required")
+	}
+	if len(trimmed) < 32 {
+		return errors.New("SESSION_SECRET must be at least 32 characters")
+	}
+	if trimmed == "replace-with-a-long-random-secret" {
+		return errors.New("SESSION_SECRET must not use the placeholder value")
+	}
+	if !allowDevDefault && trimmed == "dev-session-secret-change-in-production" {
+		return errors.New("SESSION_SECRET must not use the default development secret")
+	}
+	return nil
+}
+
+func validateDevLoginBaseURL(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return fmt.Errorf("DEV_LOGIN=true requires a valid APP_BASE_URL: %w", err)
+	}
+	host := strings.ToLower(strings.TrimSpace(u.Hostname()))
+	switch host {
+	case "localhost", "127.0.0.1", "::1":
+		return nil
+	default:
+		return fmt.Errorf("DEV_LOGIN=true is only allowed on localhost/127.0.0.1/::1, got host %q", host)
+	}
 }
 
 func validateBaseURL(raw string) error {

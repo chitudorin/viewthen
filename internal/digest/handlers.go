@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"html/template"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/chitudorin/viewthen/internal/auth"
 	"github.com/chitudorin/viewthen/internal/discovery"
+	"github.com/chitudorin/viewthen/internal/entitlements"
 	"github.com/chitudorin/viewthen/internal/store"
 	"github.com/chitudorin/viewthen/internal/timeproj"
 )
@@ -30,7 +32,8 @@ type HandlerConfig struct {
 	Mailer        Mailer
 	AppBaseURL    string
 	SessionSecret string
-	SelfHosted    bool
+	Policy        entitlements.Policy
+	Logger        *slog.Logger
 	Now           func() time.Time
 }
 
@@ -41,7 +44,8 @@ type HTTPHandler struct {
 	mailer        Mailer
 	appBaseURL    string
 	sessionSecret string
-	selfHosted    bool
+	policy        entitlements.Policy
+	logger        *slog.Logger
 	now           func() time.Time
 }
 
@@ -56,13 +60,18 @@ func NewHTTPHandler(cfg HandlerConfig) *HTTPHandler {
 	if nowFn == nil {
 		nowFn = time.Now
 	}
+	logger := cfg.Logger
+	if logger == nil {
+		logger = slog.Default()
+	}
 	return &HTTPHandler{
 		store:         cfg.Store,
 		discovery:     cfg.Discovery,
 		mailer:        cfg.Mailer,
 		appBaseURL:    strings.TrimRight(strings.TrimSpace(cfg.AppBaseURL), "/"),
 		sessionSecret: cfg.SessionSecret,
-		selfHosted:    cfg.SelfHosted,
+		policy:        cfg.Policy,
+		logger:        logger,
 		now:           nowFn,
 	}
 }
@@ -289,7 +298,13 @@ func (h *HTTPHandler) buildUserDigest(ctx context.Context, user store.User, isSa
 	now := h.now()
 	loc := timeproj.ParseLocation(user.Timezone)
 	today := timeproj.ProjectSchedule(now, loc, user.ReplaySchedule())
-	cap := store.ChannelCapForUser(user, h.selfHosted)
+	ent := entitlements.Resolve(ctx, h.policy, entitlements.UserInfo{
+		ID:          user.ID,
+		Email:       user.Email,
+		DisplayName: user.DisplayName,
+		Plan:        user.Plan,
+	})
+	cap := ent.ChannelCap
 
 	videos, err := h.store.ListUserFeedVideos(ctx, store.FeedQuery{
 		UserID:     user.ID,

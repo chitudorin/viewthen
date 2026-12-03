@@ -12,6 +12,7 @@ import (
 
 	"github.com/chitudorin/viewthen/internal/auth"
 	"github.com/chitudorin/viewthen/internal/discovery"
+	"github.com/chitudorin/viewthen/internal/entitlements"
 	"github.com/chitudorin/viewthen/internal/store"
 	"github.com/chitudorin/viewthen/internal/timeproj"
 )
@@ -28,7 +29,6 @@ type FeedStore interface {
 	ToggleWatchLater(ctx context.Context, userID int64, videoID string) (bool, error)
 	UpdateUserYear(ctx context.Context, userID int64, year int16) (store.User, error)
 	UpdateUserPreferences(ctx context.Context, p store.UpdateUserPreferencesParams) (store.User, error)
-	UpdateUserPlan(ctx context.Context, userID int64, plan string) (store.User, error)
 	RotateRSSToken(ctx context.Context, userID int64) (string, error)
 }
 
@@ -51,23 +51,24 @@ var commonTimezones = []string{
 }
 
 type pageView struct {
-	Title           string
-	Page            string
-	CSRFToken       string
-	IsAuthenticated bool
-	User            store.User
-	DisplayName     string
-	UserInitial     string
-	PlanLabel       string
-	IsPro           bool
-	SelfHosted      bool
-	ShowSearch      bool
-	SearchQuery     string
-	ActiveFilter    string
-	ActiveChannelID string
-	ViewMode        string
-	RSSURL          string
-	CanUseRSS       bool
+	Title             string
+	Page              string
+	CSRFToken         string
+	IsAuthenticated   bool
+	User              store.User
+	DisplayName       string
+	UserInitial       string
+	PlanLabel         string
+	IsPaid            bool
+	DevLogin          bool
+	UpgradeURL        string
+	ShowSearch        bool
+	SearchQuery       string
+	ActiveFilter      string
+	ActiveChannelID   string
+	ViewMode          string
+	RSSURL            string
+	CanUseRSS         bool
 	DigestHourLabel   string
 	Years             []int
 	SelectedYear      int
@@ -173,15 +174,27 @@ type settingsData struct {
 	Hours              []int
 	CanUseDigest       bool
 	ChannelCap         int
+	RSSDeniedMsg       string
+	DigestDeniedMsg    string
+	SettingsExtraHTML  template.HTML
+}
+
+func (s *Server) userEntitlement(ctx context.Context, user store.User) entitlements.Entitlement {
+	return entitlements.Resolve(ctx, s.policy, entitlements.UserInfo{
+		ID:          user.ID,
+		Email:       user.Email,
+		DisplayName: user.DisplayName,
+		Plan:        user.Plan,
+	})
 }
 
 func (s *Server) basePageView(r *http.Request, page, title string) pageView {
 	pv := pageView{
-		Title:      title,
-		Page:       page,
-		CSRFToken:  auth.CSRFToken(r, s.sessionSecret),
-		SelfHosted: s.selfHosted,
-		Years:      timeproj.SupportedYears(s.now()),
+		Title:     title,
+		Page:      page,
+		CSRFToken: auth.CSRFToken(r, s.sessionSecret),
+		DevLogin:  s.devLogin,
+		Years:     timeproj.SupportedYears(s.now()),
 	}
 
 	user, ok := auth.UserFromContext(r.Context())
@@ -200,13 +213,11 @@ func (s *Server) basePageView(r *http.Request, page, title string) pageView {
 	} else {
 		pv.UserInitial = "U"
 	}
-	pv.IsPro = strings.EqualFold(strings.TrimSpace(user.Plan), "pro")
-	if pv.IsPro {
-		pv.PlanLabel = "Pro"
-	} else {
-		pv.PlanLabel = "Free"
-	}
-	pv.CanUseRSS = store.CanUseProFeatures(user, s.selfHosted)
+	ent := s.userEntitlement(r.Context(), user)
+	pv.IsPaid = ent.IsPaid
+	pv.PlanLabel = ent.PlanLabel
+	pv.UpgradeURL = ent.UpgradeURL
+	pv.CanUseRSS = ent.CanUseRSS
 	if pv.CanUseRSS && user.RSSToken != "" {
 		base := strings.TrimRight(s.appBaseURL, "/")
 		pv.RSSURL = base + "/rss/" + url.PathEscape(user.RSSToken) + ".xml"
@@ -218,11 +229,13 @@ func (s *Server) basePageView(r *http.Request, page, title string) pageView {
 func (s *Server) renderPage(w http.ResponseWriter, name string, data any, cachePrivate bool) {
 	tmpl, ok := s.templates[name]
 	if !ok {
+		s.logger.Error("template not found", "template", name)
 		http.Error(w, "template not found", http.StatusInternalServerError)
 		return
 	}
 	var buf strings.Builder
 	if err := tmpl.ExecuteTemplate(&buf, "layout", data); err != nil {
+		s.logger.Error("render page failed", "template", name, "err", err)
 		http.Error(w, "failed to render page", http.StatusInternalServerError)
 		return
 	}
@@ -272,6 +285,7 @@ func (s *Server) handleLanding(w http.ResponseWriter, r *http.Request) {
 	if s.feedStore != nil {
 		videos, err := s.feedStore.ListPublicTrendingVideos(r.Context(), projected, 16)
 		if err != nil {
+			s.logger.Error("load trending videos failed", "err", err)
 			http.Error(w, "failed to load trending videos", http.StatusInternalServerError)
 			return
 		}
@@ -293,6 +307,7 @@ func (s *Server) handleLanding(w http.ResponseWriter, r *http.Request) {
 
 		yearChannels, err := s.feedStore.ListActiveChannelsForYear(r.Context(), projected, 8)
 		if err != nil {
+			s.logger.Error("load active channels failed", "err", err)
 			http.Error(w, "failed to load channels", http.StatusInternalServerError)
 			return
 		}
@@ -378,20 +393,25 @@ func (s *Server) handleSubscriptionsPage(w http.ResponseWriter, r *http.Request)
 	var feedVideos []store.FeedVideo
 	var recs []discovery.Recommendation
 
+	ent := s.userEntitlement(r.Context(), user)
+
 	if s.feedStore != nil {
 		var err error
 		subs, err = s.feedStore.ListUserSubscriptions(r.Context(), user.ID)
 		if err != nil {
+			s.logger.Error("load user subscriptions failed", "user_id", user.ID, "err", err)
 			http.Error(w, "failed to load subscriptions", http.StatusInternalServerError)
 			return
 		}
 		indexStatus, err = s.feedStore.GetUserIndexingStatus(r.Context(), user.ID)
 		if err != nil {
+			s.logger.Error("load indexing status failed", "user_id", user.ID, "err", err)
 			http.Error(w, "failed to load indexing status", http.StatusInternalServerError)
 			return
 		}
 		watchLaterCount, err = s.feedStore.CountUserWatchLater(r.Context(), user.ID)
 		if err != nil {
+			s.logger.Error("load watch later count failed", "user_id", user.ID, "err", err)
 			http.Error(w, "failed to load watch later count", http.StatusInternalServerError)
 			return
 		}
@@ -400,12 +420,13 @@ func (s *Server) handleSubscriptionsPage(w http.ResponseWriter, r *http.Request)
 			UserID:      user.ID,
 			StartUTC:    startUTC,
 			EndUTC:      endUTC,
-			ChannelCap:  store.ChannelCapForUser(user, s.selfHosted),
+			ChannelCap:  ent.ChannelCap,
 			Filter:      filter,
 			ChannelID:   channelFilter,
 			SearchQuery: searchQuery,
 		})
 		if err != nil {
+			s.logger.Error("load user feed failed", "user_id", user.ID, "err", err)
 			http.Error(w, "failed to load subscription feed", http.StatusInternalServerError)
 			return
 		}
@@ -466,10 +487,10 @@ func (s *Server) handleSubscriptionsPage(w http.ResponseWriter, r *http.Request)
 	pv.Subscriptions = subViews
 	pv.WatchLaterTabHref = buildSubsURL("watch-later", channelFilter, searchQuery, viewMode)
 
-	canUseDigest := store.CanUseProFeatures(user, s.selfHosted)
+	canUseDigest := ent.CanUseDigest
 	digestStatus := "Off"
 	if !canUseDigest {
-		digestStatus = "Pro plan"
+		digestStatus = ent.PlanLabel
 	} else if user.DigestEnabled {
 		digestStatus = fmt.Sprintf("Sent at %02d:00", user.DigestHour)
 	}
@@ -510,6 +531,7 @@ func (s *Server) handleSettingsPage(w http.ResponseWriter, r *http.Request) {
 		var err error
 		subs, err = s.feedStore.ListUserSubscriptions(r.Context(), user.ID)
 		if err != nil {
+			s.logger.Error("settings load subscriptions failed", "user_id", user.ID, "err", err)
 			http.Error(w, "failed to load subscriptions", http.StatusInternalServerError)
 			return
 		}
@@ -584,6 +606,12 @@ func (s *Server) handleSettingsPage(w http.ResponseWriter, r *http.Request) {
 		replayStartLabel = user.ReplayStartDate.Format("Jan 2, 2006")
 	}
 
+	ent := s.userEntitlement(r.Context(), user)
+	var extraHTML template.HTML
+	if s.settingsPanel != nil {
+		extraHTML = s.settingsPanel(r.Context(), r, user)
+	}
+
 	data := settingsData{
 		pageView:           pv,
 		Saved:              r.URL.Query().Get("saved") == "1",
@@ -600,8 +628,11 @@ func (s *Server) handleSettingsPage(w http.ResponseWriter, r *http.Request) {
 		DigestEnabled:      user.DigestEnabled,
 		DigestHour:         user.DigestHour,
 		Hours:              hours,
-		CanUseDigest:       store.CanUseProFeatures(user, s.selfHosted),
-		ChannelCap:         store.ChannelCapForUser(user, s.selfHosted),
+		CanUseDigest:       ent.CanUseDigest,
+		ChannelCap:         ent.ChannelCap,
+		RSSDeniedMsg:       ent.RSSDeniedMsg,
+		DigestDeniedMsg:    ent.DigestDeniedMsg,
+		SettingsExtraHTML:  extraHTML,
 	}
 	s.renderPage(w, "settings.html", data, true)
 }

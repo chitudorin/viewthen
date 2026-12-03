@@ -10,11 +10,11 @@ import (
 )
 
 const (
-	defaultMaxConns         int32 = 16
-	defaultMaxConnLifetime        = 30 * time.Minute
-	defaultMaxConnIdleTime        = 5 * time.Minute
-	defaultHealthCheckPeriod      = 1 * time.Minute
-	defaultPingTimeout            = 5 * time.Second
+	defaultMaxConns          int32 = 16
+	defaultMaxConnLifetime         = 30 * time.Minute
+	defaultMaxConnIdleTime         = 5 * time.Minute
+	defaultHealthCheckPeriod       = 1 * time.Minute
+	defaultPingTimeout             = 5 * time.Second
 )
 
 // Open parses databaseURL, configures a pgxpool.Pool, and verifies connectivity with Ping.

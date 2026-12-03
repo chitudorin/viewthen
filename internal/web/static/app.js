@@ -415,17 +415,21 @@
           var options = channels.map(function (c) {
             return '<option value="' + escapeHTML(c.id) + '">' + escapeHTML(c.title || c.id) + '</option>';
           }).join('');
+          var upgradeBtn = (statusRes && statusRes.upgrade_url)
+            ? '<a href="' + escapeHTML(statusRes.upgrade_url) + '" class="yt-btn yt-btn-default">Upgrade</a>'
+            : '';
           swapBackdrop.innerHTML =
             '<div class="vt-modal vt-modal-sm" role="dialog" aria-modal="true" aria-label="Swap channel">' +
               '<div class="vt-modal-head"><h2>Channel limit reached (' + escapeHTML(current) + ' / ' + escapeHTML(cap) + ')</h2>' +
               '<button type="button" class="yt-btn yt-btn-default yt-btn-sm js-close-swap">&times;</button></div>' +
               '<div class="vt-modal-body">' +
-                '<p style="margin-top:0;">Pick a subscribed channel to replace with <strong>' + escapeHTML(addTitle || addChannelID) + '</strong>, or upgrade to Pro for up to 500 channels.</p>' +
+                '<p style="margin-top:0;">Pick a subscribed channel to replace with <strong>' + escapeHTML(addTitle || addChannelID) + '</strong>.</p>' +
                 '<div class="vt-form-row"><label class="vt-form-label" for="swap-remove-select">Replace channel</label>' +
                 '<select id="swap-remove-select" class="vt-form-control">' + options + '</select></div>' +
                 '<div id="swap-modal-error" class="vt-notice vt-notice-warn" hidden></div>' +
               '</div>' +
               '<div class="vt-modal-foot">' +
+                upgradeBtn +
                 '<a href="/settings" class="yt-btn yt-btn-default">Manage in Settings</a>' +
                 '<button type="button" class="yt-btn yt-btn-default js-close-swap">Cancel</button>' +
                 '<button type="button" class="yt-btn yt-btn-primary" id="confirm-swap-btn">Swap &amp; Subscribe</button>' +

@@ -262,7 +262,7 @@ func TestSubscriptionsStubRequiresAuthAndRendersUser(t *testing.T) {
 	srv := NewServer(ServerConfig{
 		Store:         st,
 		SessionSecret: "web-test-secret",
-		SelfHosted:    false,
+		DevLogin:      false,
 	})
 
 	// Unauthenticated request redirects to /.
@@ -273,12 +273,12 @@ func TestSubscriptionsStubRequiresAuthAndRendersUser(t *testing.T) {
 		t.Fatalf("unauthenticated GET /subscriptions = (%d, %q), want (303, /)", unauthRec.Code, unauthRec.Header().Get("Location"))
 	}
 
-	// Self-hosted dev-login disabled -> 404.
+	// Dev-login disabled -> 404.
 	devReq := httptest.NewRequest(http.MethodGet, "/auth/dev-login", nil)
 	devRec := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(devRec, devReq)
 	if devRec.Code != http.StatusNotFound {
-		t.Fatalf("GET /auth/dev-login with SelfHosted=false = %d, want 404", devRec.Code)
+		t.Fatalf("GET /auth/dev-login with DevLogin=false = %d, want 404", devRec.Code)
 	}
 
 	// Authenticated request renders HTML with display name and sign-out form.
@@ -409,11 +409,12 @@ func TestSubscriptionsIntegration_EraPreviewStatusSwapPriorityAndCSRF(t *testing
 	ctx := context.Background()
 
 	const secret = "integration-test-secret"
+	policy := testWebPlanPolicy()
 	srv := NewServer(ServerConfig{
 		Store:         st,
-		Subscriptions: subscriptions.NewService(subscriptions.Config{Store: st, SelfHosted: false}),
+		Subscriptions: subscriptions.NewService(subscriptions.Config{Store: st, Policy: policy}),
 		SessionSecret: secret,
-		SelfHosted:    false,
+		Policy:        policy,
 	})
 
 	freeUser, freeSess, freeCSRFCookie, freeCSRFToken := createAuthenticatedSession(t, srv, st, "free@example.com", "free", 2013)
@@ -627,15 +628,16 @@ func TestSubscriptionsIntegration_EraPreviewStatusSwapPriorityAndCSRF(t *testing
 	_ = ready2013IDs
 }
 
-func TestSubscriptionsIntegration_Concurrent20And500CapsAndSelfHostedUnlimited(t *testing.T) {
+func TestSubscriptionsIntegration_Concurrent20And500CapsAndUnlimitedDefault(t *testing.T) {
 	st := openWebTestStore(t)
 	ctx := context.Background()
 
+	policy := testWebPlanPolicy()
 	srv := NewServer(ServerConfig{
 		Store:         st,
-		Subscriptions: subscriptions.NewService(subscriptions.Config{Store: st, SelfHosted: false}),
+		Subscriptions: subscriptions.NewService(subscriptions.Config{Store: st, Policy: policy}),
 		SessionSecret: "cap-concurrency-secret",
-		SelfHosted:    false,
+		Policy:        policy,
 	})
 
 	_, freeSess, freeCSRFCookie, freeCSRFToken := createAuthenticatedSession(t, srv, st, "conc-free@example.com", "free", 2013)
@@ -733,14 +735,13 @@ func TestSubscriptionsIntegration_Concurrent20And500CapsAndSelfHostedUnlimited(t
 		t.Fatalf("concurrent pro = (ok=%d, conflict=%d), want (5, %d)", proOK.Load(), proConflict.Load(), proRaceAttempts-5)
 	}
 
-	// 3. SELF_HOSTED=true allows unlimited subscriptions even on a free-plan user (> 500 channels).
-	shSrv := NewServer(ServerConfig{
+	// 3. Default nil policy allows unlimited subscriptions (> 500 channels).
+	unlimSrv := NewServer(ServerConfig{
 		Store:         st,
-		Subscriptions: subscriptions.NewService(subscriptions.Config{Store: st, SelfHosted: true}),
-		SessionSecret: "self-hosted-secret",
-		SelfHosted:    true,
+		Subscriptions: subscriptions.NewService(subscriptions.Config{Store: st}),
+		SessionSecret: "unlimited-secret",
 	})
-	_, shSess, shCSRFCookie, shCSRFToken := createAuthenticatedSession(t, shSrv, st, "selfhosted@example.com", "free", 2013)
+	_, shSess, shCSRFCookie, shCSRFToken := createAuthenticatedSession(t, unlimSrv, st, "unlimited@example.com", "free", 2013)
 
 	ids := make([]string, 510)
 	for i := 0; i < 510; i++ {
@@ -753,7 +754,7 @@ func TestSubscriptionsIntegration_Concurrent20And500CapsAndSelfHostedUnlimited(t
 	shReq.AddCookie(shSess)
 	shReq.AddCookie(shCSRFCookie)
 	shRec := httptest.NewRecorder()
-	shSrv.Handler().ServeHTTP(shRec, shReq)
+	unlimSrv.Handler().ServeHTTP(shRec, shReq)
 	if shRec.Code != http.StatusOK {
 		t.Fatalf("self-hosted 510 confirm = %d, body=%s", shRec.Code, shRec.Body.String())
 	}
@@ -776,7 +777,7 @@ func TestPrivateRSSFeedIntegration(t *testing.T) {
 		FeedStore:     st,
 		AppBaseURL:    "https://viewthen.com",
 		SessionSecret: "rss-integration-secret",
-		SelfHosted:    false,
+		Policy:        testWebPlanPolicy(),
 		Now:           func() time.Time { return fixedNow },
 	})
 
@@ -808,13 +809,13 @@ func TestPrivateRSSFeedIntegration(t *testing.T) {
 		t.Fatalf("UpsertVideos: %v", err)
 	}
 
-	// 1. Free hosted user (SelfHosted=false): RSS hidden on /settings, /rss/{token}.xml returns 403, rotate returns 403.
+	// 1. Capped free user: RSS hidden on /settings, /rss/{token}.xml returns 403, rotate returns 403.
 	rssPath := "/rss/" + user.RSSToken + ".xml"
 	freeSettingsReq := httptest.NewRequest(http.MethodGet, "/settings", nil)
 	freeSettingsReq.AddCookie(sessCookie)
 	freeSettingsRec := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(freeSettingsRec, freeSettingsReq)
-	if freeSettingsRec.Code != http.StatusOK || strings.Contains(freeSettingsRec.Body.String(), user.RSSToken) || !strings.Contains(freeSettingsRec.Body.String(), "Private RSS feed is a Pro feature") {
+	if freeSettingsRec.Code != http.StatusOK || strings.Contains(freeSettingsRec.Body.String(), user.RSSToken) || !strings.Contains(freeSettingsRec.Body.String(), "Private RSS feed requires a paid plan.") {
 		t.Fatalf("Free hosted /settings unexpected state: code=%d", freeSettingsRec.Code)
 	}
 
@@ -840,13 +841,12 @@ func TestPrivateRSSFeedIntegration(t *testing.T) {
 		t.Fatalf("Free hosted POST /settings/rss/rotate = %d, want 403", freeRotRec.Code)
 	}
 
-	// SelfHosted=true serves all 25 channels even on free plan with zero Set-Cookie headers.
+	// Default nil policy serves all 25 channels even on free plan with zero Set-Cookie headers.
 	shSrv := NewServer(ServerConfig{
 		Store:         st,
 		FeedStore:     st,
 		AppBaseURL:    "https://viewthen.com",
 		SessionSecret: "rss-sh-secret",
-		SelfHosted:    true,
 		Now:           func() time.Time { return fixedNow },
 	})
 	shReq := httptest.NewRequest(http.MethodGet, rssPath, nil)

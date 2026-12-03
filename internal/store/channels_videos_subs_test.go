@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -286,24 +287,11 @@ func TestSubscribeWithCapConcurrentAndUnlimited(t *testing.T) {
 	}
 }
 
-func TestChannelCapAndPriorityHelpers(t *testing.T) {
-	free := User{Plan: "free"}
-	pro := User{Plan: "pro"}
-
-	if got := ChannelCapForUser(free, false); got != 20 {
-		t.Fatalf("free cap = %d, want 20", got)
-	}
-	if got := ChannelCapForUser(pro, false); got != 500 {
-		t.Fatalf("pro cap = %d, want 500", got)
-	}
-	if got := ChannelCapForUser(free, true); got != 0 {
-		t.Fatalf("self-hosted cap = %d, want 0", got)
-	}
-	if got := PriorityForUser(pro); got != 1 {
-		t.Fatalf("pro priority = %d, want 1", got)
-	}
-	if got := PriorityForUser(free); got != 2 {
-		t.Fatalf("free priority = %d, want 2", got)
+func TestTruncateTitle(t *testing.T) {
+	long := strings.Repeat("x", maxUserSuppliedTitleRunes+50)
+	got := truncateTitle("  "+long+"  ", maxUserSuppliedTitleRunes)
+	if len([]rune(got)) != maxUserSuppliedTitleRunes {
+		t.Fatalf("truncateTitle len = %d, want %d", len([]rune(got)), maxUserSuppliedTitleRunes)
 	}
 }
 
@@ -364,8 +352,8 @@ func TestSwapBulkImportEraStatsAndIndexingStatus(t *testing.T) {
 		t.Fatalf("missing channel should not be in stats map")
 	}
 
-	// Free user bulk-imports 20 channels -> succeeds, enqueues jobs only for the 4 indexing channels at priority 2.
-	res, err := s.BulkImportSubscriptions(ctx, freeUser.ID, inputs, ChannelCapForUser(freeUser, false), PriorityForUser(freeUser), 2013)
+	// Free user bulk-imports 20 channels with cap=20, priority=2 -> succeeds, enqueues jobs only for the 4 indexing channels at priority 2.
+	res, err := s.BulkImportSubscriptions(ctx, freeUser.ID, inputs, 20, 2, 2013)
 	if err != nil {
 		t.Fatalf("BulkImportSubscriptions free failed: %v", err)
 	}
@@ -407,7 +395,7 @@ func TestSwapBulkImportEraStatsAndIndexingStatus(t *testing.T) {
 	// Pro user importing the same indexing channel escalates existing job priority from 2 -> 1.
 	proInputs := append([]ChannelImportInput{}, inputs...)
 	proInputs = append(proInputs, ChannelImportInput{ChannelID: "UC_BRAND_NEW_PRO_0000001", Title: "Pro New"})
-	proRes, err := s.BulkImportSubscriptions(ctx, proUser.ID, proInputs, ChannelCapForUser(proUser, false), PriorityForUser(proUser), 2011)
+	proRes, err := s.BulkImportSubscriptions(ctx, proUser.ID, proInputs, 500, 1, 2011)
 	if err != nil {
 		t.Fatalf("BulkImportSubscriptions pro failed: %v", err)
 	}
@@ -420,5 +408,36 @@ func TestSwapBulkImportEraStatsAndIndexingStatus(t *testing.T) {
 	}
 	if jobPriority != 1 {
 		t.Fatalf("escalated job priority = %d, want 1", jobPriority)
+	}
+
+	// Error channels: missing YouTube channel and recent error (<24h) do NOT re-enqueue,
+	// while transient error older than 24h DOES re-enqueue.
+	const (
+		notFoundErrID = "UC_ERR_NOT_FOUND_0000001"
+		recentErrID   = "UC_ERR_RECENT_0000000001"
+		staleErrID    = "UC_ERR_STALE_00000000001"
+	)
+	for _, c := range []Channel{
+		{ID: notFoundErrID, Title: "Missing", IndexStatus: "error", LastError: "channel not found on YouTube"},
+		{ID: recentErrID, Title: "RecentErr", IndexStatus: "error", LastError: "youtube 503"},
+		{ID: staleErrID, Title: "StaleErr", IndexStatus: "error", LastError: "youtube 503"},
+	} {
+		if _, err := s.UpsertChannel(ctx, c); err != nil {
+			t.Fatalf("upsert error channel %s: %v", c.ID, err)
+		}
+	}
+	if _, err := s.Pool().Exec(ctx, `UPDATE channels SET updated_at = NOW() - INTERVAL '25 hours' WHERE id = $1`, staleErrID); err != nil {
+		t.Fatalf("backdate staleErrID: %v", err)
+	}
+	errImport, err := s.BulkImportSubscriptions(ctx, proUser.ID, []ChannelImportInput{
+		{ChannelID: notFoundErrID, Title: "Missing"},
+		{ChannelID: recentErrID, Title: "RecentErr"},
+		{ChannelID: staleErrID, Title: "StaleErr"},
+	}, 500, 1, 2013)
+	if err != nil {
+		t.Fatalf("BulkImportSubscriptions error channels: %v", err)
+	}
+	if errImport.JobsEnqueued != 1 {
+		t.Fatalf("error channels JobsEnqueued = %d, want 1 (only stale transient error)", errImport.JobsEnqueued)
 	}
 }

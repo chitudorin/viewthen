@@ -50,6 +50,7 @@ func (s *Server) handleWatchState(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := s.feedStore.SetWatchState(r.Context(), user.ID, req.VideoID, req.Watched, req.Hidden); err != nil {
+		s.logger.Error("watch state update failed", "user_id", user.ID, "video_id", req.VideoID, "err", err)
 		writeJSONError(w, http.StatusInternalServerError, "failed to update watch state")
 		return
 	}
@@ -94,11 +95,13 @@ func (s *Server) handleWatchLater(w http.ResponseWriter, r *http.Request) {
 
 	inWatchLater, err := s.feedStore.ToggleWatchLater(r.Context(), user.ID, req.VideoID)
 	if err != nil {
+		s.logger.Error("toggle watch later failed", "user_id", user.ID, "video_id", req.VideoID, "err", err)
 		writeJSONError(w, http.StatusInternalServerError, "failed to update watch later")
 		return
 	}
 	count, err := s.feedStore.CountUserWatchLater(r.Context(), user.ID)
 	if err != nil {
+		s.logger.Error("count watch later failed", "user_id", user.ID, "err", err)
 		writeJSONError(w, http.StatusInternalServerError, "failed to count watch later")
 		return
 	}
@@ -163,6 +166,7 @@ func (s *Server) handleUpdateYear(w http.ResponseWriter, r *http.Request) {
 		updated, updErr = s.feedStore.UpdateUserYear(r.Context(), user.ID, int16(req.Year))
 	}
 	if updErr != nil {
+		s.logger.Error("update user year failed", "user_id", user.ID, "err", updErr)
 		writeJSONError(w, http.StatusInternalServerError, "failed to update selected year")
 		return
 	}
@@ -209,7 +213,8 @@ func (s *Server) handleSettingsSave(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	canUseDigest := store.CanUseProFeatures(user, s.selfHosted)
+	ent := s.userEntitlement(r.Context(), user)
+	canUseDigest := ent.CanUseDigest
 	digestEnabled := false
 	digestHour := user.DigestHour
 	if canUseDigest {
@@ -260,41 +265,8 @@ func (s *Server) handleSettingsSave(w http.ResponseWriter, r *http.Request) {
 		ReplayStartDate:  replayStartDate,
 		ReplayAnchorDate: replayAnchorDate,
 	}); err != nil {
+		s.logger.Error("save settings failed", "user_id", user.ID, "err", err)
 		http.Error(w, "failed to save settings", http.StatusInternalServerError)
-		return
-	}
-
-	http.Redirect(w, r, "/settings?saved=1", http.StatusSeeOther)
-}
-
-func (s *Server) handleSettingsPlan(w http.ResponseWriter, r *http.Request) {
-	user, ok := auth.UserFromContext(r.Context())
-	if !ok {
-		http.Redirect(w, r, "/", http.StatusSeeOther)
-		return
-	}
-	if s.feedStore == nil {
-		http.Error(w, "store unavailable", http.StatusServiceUnavailable)
-		return
-	}
-	r.Body = http.MaxBytesReader(w, r.Body, maxActionBodyBytes)
-	if err := r.ParseForm(); err != nil {
-		if isActionMaxBytesError(err) {
-			http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
-			return
-		}
-		http.Redirect(w, r, "/settings?error="+url.QueryEscape("Invalid form submission."), http.StatusSeeOther)
-		return
-	}
-
-	plan := strings.ToLower(strings.TrimSpace(r.PostFormValue("plan")))
-	if plan != "free" && plan != "pro" {
-		http.Redirect(w, r, "/settings?error="+url.QueryEscape("Plan must be free or pro."), http.StatusSeeOther)
-		return
-	}
-
-	if _, err := s.feedStore.UpdateUserPlan(r.Context(), user.ID, plan); err != nil {
-		http.Error(w, "failed to update plan", http.StatusInternalServerError)
 		return
 	}
 
@@ -314,12 +286,13 @@ func (s *Server) handleRotateRSSToken(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/", http.StatusSeeOther)
 		return
 	}
-	if !store.CanUseProFeatures(user, s.selfHosted) {
+	ent := s.userEntitlement(r.Context(), user)
+	if !ent.CanUseRSS {
 		if wantsJSON {
-			writeJSONError(w, http.StatusForbidden, "private RSS feeds require a Pro plan")
+			writeJSONError(w, http.StatusForbidden, ent.RSSDeniedMsg)
 			return
 		}
-		http.Redirect(w, r, "/settings?error="+url.QueryEscape("Private RSS feeds require a Pro plan."), http.StatusSeeOther)
+		http.Redirect(w, r, "/settings?error="+url.QueryEscape(ent.RSSDeniedMsg), http.StatusSeeOther)
 		return
 	}
 	if s.feedStore == nil {
@@ -333,6 +306,7 @@ func (s *Server) handleRotateRSSToken(w http.ResponseWriter, r *http.Request) {
 
 	newToken, err := s.feedStore.RotateRSSToken(r.Context(), user.ID)
 	if err != nil {
+		s.logger.Error("rotate rss token failed", "user_id", user.ID, "err", err)
 		if wantsJSON {
 			writeJSONError(w, http.StatusInternalServerError, "failed to rotate RSS token")
 			return

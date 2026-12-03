@@ -9,11 +9,21 @@ import (
 	"math"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/chitudorin/viewthen/internal/entitlements"
 	"github.com/chitudorin/viewthen/internal/store"
 	"github.com/chitudorin/viewthen/internal/takeout"
 	"github.com/chitudorin/viewthen/internal/timeproj"
+)
+
+const (
+	defaultRateLimitWindow        = 10 * time.Minute
+	defaultMaxSubscribesPerWindow = 60
+	defaultMaxImportsPerWindow    = 10
+	errorRequeueCooldown          = 24 * time.Hour
+	errChannelNotFound            = "channel not found on YouTube"
 )
 
 var (
@@ -23,6 +33,8 @@ var (
 	ErrInvalidSwapChannelID = errors.New("subscriptions: invalid swap channel ID")
 	// ErrNoChannels indicates an import confirmation with zero channels.
 	ErrNoChannels = errors.New("subscriptions: at least one channel is required")
+	// ErrRateLimited indicates a user exceeded the per-user subscribe or import rate limit.
+	ErrRateLimited = errors.New("subscriptions: rate limit exceeded")
 )
 
 // Store defines the persistence operations required by Service.
@@ -39,21 +51,93 @@ type Store interface {
 
 // Config configures a subscriptions Service.
 type Config struct {
-	Store      Store
-	SelfHosted bool
+	Store                  Store
+	Policy                 entitlements.Policy
+	Now                    func() time.Time
+	RateLimitWindow        time.Duration
+	MaxSubscribesPerWindow int
+	MaxImportsPerWindow    int
 }
 
 // Service orchestrates subscription imports, cap enforcement, swaps, and status.
 type Service struct {
-	store      Store
-	selfHosted bool
+	store           Store
+	policy          entitlements.Policy
+	now             func() time.Time
+	rateLimitWindow time.Duration
+	maxSubscribes   int
+	maxImports      int
+	mu              sync.Mutex
+	buckets         map[rateKey][]time.Time
+}
+
+type rateKey struct {
+	userID int64
+	action string
 }
 
 // NewService constructs a subscriptions Service.
 func NewService(cfg Config) *Service {
+	nowFn := cfg.Now
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	window := cfg.RateLimitWindow
+	if window <= 0 {
+		window = defaultRateLimitWindow
+	}
+	maxSub := cfg.MaxSubscribesPerWindow
+	if maxSub == 0 {
+		maxSub = defaultMaxSubscribesPerWindow
+	}
+	maxImp := cfg.MaxImportsPerWindow
+	if maxImp == 0 {
+		maxImp = defaultMaxImportsPerWindow
+	}
 	return &Service{
-		store:      cfg.Store,
-		selfHosted: cfg.SelfHosted,
+		store:           cfg.Store,
+		policy:          cfg.Policy,
+		now:             nowFn,
+		rateLimitWindow: window,
+		maxSubscribes:   maxSub,
+		maxImports:      maxImp,
+		buckets:         make(map[rateKey][]time.Time),
+	}
+}
+
+func (s *Service) allowAction(userID int64, action string, limit int) bool {
+	if limit < 0 {
+		return true
+	}
+	now := s.now()
+	cutoff := now.Add(-s.rateLimitWindow)
+	key := rateKey{userID: userID, action: action}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	prev := s.buckets[key]
+	kept := prev[:0]
+	for _, ts := range prev {
+		if ts.After(cutoff) {
+			kept = append(kept, ts)
+		}
+	}
+	if len(kept) >= limit {
+		s.buckets[key] = kept
+		return false
+	}
+	kept = append(kept, now)
+	s.buckets[key] = kept
+	return true
+}
+
+func userInfoFromStore(u store.User) entitlements.UserInfo {
+	return entitlements.UserInfo{
+		ID:          u.ID,
+		Email:       u.Email,
+		DisplayName: u.DisplayName,
+		Plan:        u.Plan,
 	}
 }
 
@@ -117,14 +201,18 @@ type SubscribedChannel struct {
 
 // StatusResult is returned by Status.
 type StatusResult struct {
-	Cap      int                  `json:"cap"`
-	Status   store.IndexingStatus `json:"status"`
-	Channels []SubscribedChannel  `json:"channels"`
+	Cap        int                  `json:"cap"`
+	UpgradeURL string               `json:"upgrade_url,omitempty"`
+	Status     store.IndexingStatus `json:"status"`
+	Channels   []SubscribedChannel  `json:"channels"`
 }
 
 // PreviewImport parses a Takeout CSV, inspects cached era stats for 2009-2016,
 // computes aggregate per-year upload activity, and smartly auto-selects up to cap.
 func (s *Service) PreviewImport(ctx context.Context, user store.User, r io.Reader) (ImportPreview, error) {
+	if !s.allowAction(user.ID, "import", s.maxImports) {
+		return ImportPreview{}, ErrRateLimited
+	}
 	parsed, err := takeout.ParseSubscriptionsCSV(r)
 	if err != nil {
 		return ImportPreview{}, err
@@ -150,7 +238,8 @@ func (s *Service) PreviewImport(ctx context.Context, user store.User, r io.Reade
 	}
 
 	selectedYear := int(resolveTargetYear(user.SelectedYear))
-	cap := store.ChannelCapForUser(user, s.selfHosted)
+	ent := entitlements.Resolve(ctx, s.policy, userInfoFromStore(user))
+	cap := ent.ChannelCap
 
 	yearActive := make(map[int]int, 8)
 	yearUploads := make(map[int]int, 8)
@@ -268,6 +357,9 @@ func (s *Service) PreviewImport(ctx context.Context, user store.User, r io.Reade
 // ConfirmImport validates selected channels, enforces the subscription cap,
 // bulk-imports them, and returns updated indexing status.
 func (s *Service) ConfirmImport(ctx context.Context, user store.User, channels []takeout.Channel) (ConfirmImportResult, error) {
+	if !s.allowAction(user.ID, "import", s.maxImports) {
+		return ConfirmImportResult{}, ErrRateLimited
+	}
 	if len(channels) == 0 {
 		return ConfirmImportResult{}, ErrNoChannels
 	}
@@ -293,8 +385,9 @@ func (s *Service) ConfirmImport(ctx context.Context, user store.User, channels [
 		})
 	}
 
-	cap := store.ChannelCapForUser(user, s.selfHosted)
-	priority := store.PriorityForUser(user)
+	ent := entitlements.Resolve(ctx, s.policy, userInfoFromStore(user))
+	cap := ent.ChannelCap
+	priority := ent.JobPriority
 	targetYear := resolveTargetYear(user.SelectedYear)
 
 	res, err := s.store.BulkImportSubscriptions(ctx, user.ID, inputs, cap, priority, targetYear)
@@ -317,6 +410,9 @@ func (s *Service) ConfirmImport(ctx context.Context, user store.User, channels [
 // Subscribe subscribes user to channelID (optionally atomically swapping out
 // swapRemoveChannelID) and enqueues a backfill job if the channel is not yet indexed.
 func (s *Service) Subscribe(ctx context.Context, user store.User, channelID, title, swapRemoveChannelID string) (SubscribeResult, error) {
+	if !s.allowAction(user.ID, "subscribe", s.maxSubscribes) {
+		return SubscribeResult{}, ErrRateLimited
+	}
 	channelID = strings.TrimSpace(channelID)
 	if !takeout.IsValidChannelID(channelID) {
 		return SubscribeResult{}, ErrInvalidChannelID
@@ -327,7 +423,8 @@ func (s *Service) Subscribe(ctx context.Context, user store.User, channelID, tit
 		return SubscribeResult{}, ErrInvalidSwapChannelID
 	}
 
-	cap := store.ChannelCapForUser(user, s.selfHosted)
+	ent := entitlements.Resolve(ctx, s.policy, userInfoFromStore(user))
+	cap := ent.ChannelCap
 	if err := s.store.SwapSubscriptionWithCap(ctx, user.ID, channelID, strings.TrimSpace(title), swapRemoveChannelID, cap); err != nil {
 		return SubscribeResult{}, err
 	}
@@ -336,8 +433,10 @@ func (s *Service) Subscribe(ctx context.Context, user store.User, channelID, tit
 	if err != nil {
 		return SubscribeResult{}, err
 	}
-	if ch.IndexStatus == "pending" || ch.IndexStatus == "indexing" || ch.IndexStatus == "error" {
-		if _, err := s.store.EnqueueIndexJob(ctx, channelID, "backfill", store.PriorityForUser(user), resolveTargetYear(user.SelectedYear)); err != nil {
+	shouldEnqueue := ch.IndexStatus == "pending" || ch.IndexStatus == "indexing" ||
+		(ch.IndexStatus == "error" && ch.LastError != errChannelNotFound && s.now().Sub(ch.UpdatedAt) >= errorRequeueCooldown)
+	if shouldEnqueue {
+		if _, err := s.store.EnqueueIndexJob(ctx, channelID, "backfill", ent.JobPriority, resolveTargetYear(user.SelectedYear)); err != nil {
 			return SubscribeResult{}, err
 		}
 	}
@@ -368,7 +467,8 @@ func (s *Service) Unsubscribe(ctx context.Context, user store.User, channelID st
 
 // Status returns the user's subscription cap, live indexing status summary, and channels.
 func (s *Service) Status(ctx context.Context, user store.User) (StatusResult, error) {
-	cap := store.ChannelCapForUser(user, s.selfHosted)
+	ent := entitlements.Resolve(ctx, s.policy, userInfoFromStore(user))
+	cap := ent.ChannelCap
 	status, err := s.store.GetUserIndexingStatus(ctx, user.ID)
 	if err != nil {
 		return StatusResult{}, err
@@ -391,9 +491,10 @@ func (s *Service) Status(ctx context.Context, user store.User) (StatusResult, er
 	}
 
 	return StatusResult{
-		Cap:      cap,
-		Status:   status,
-		Channels: channels,
+		Cap:        cap,
+		UpgradeURL: ent.UpgradeURL,
+		Status:     status,
+		Channels:   channels,
 	}, nil
 }
 

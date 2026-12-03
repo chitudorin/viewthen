@@ -12,8 +12,10 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/chitudorin/viewthen/internal/auth"
+	"github.com/chitudorin/viewthen/internal/entitlements"
 	"github.com/chitudorin/viewthen/internal/store"
 	"github.com/chitudorin/viewthen/internal/takeout"
 )
@@ -56,7 +58,9 @@ func (s *stubStore) SwapSubscriptionWithCap(_ context.Context, _ int64, addChann
 	if _, exists := s.subs[addChannelID]; !exists && channelCap > 0 && len(s.subs) >= channelCap {
 		return &store.ChannelCapReachedError{Current: len(s.subs), Cap: channelCap}
 	}
-	s.subs[addChannelID] = store.Channel{ID: addChannelID, Title: addTitle, IndexStatus: "pending"}
+	if _, exists := s.subs[addChannelID]; !exists {
+		s.subs[addChannelID] = store.Channel{ID: addChannelID, Title: addTitle, IndexStatus: "pending"}
+	}
 	return nil
 }
 
@@ -159,7 +163,10 @@ func TestPreviewImportSmartEraMatchAndYearStats(t *testing.T) {
 		csvBuilder.WriteString(fmt.Sprintf("%s,,Uncached_%02d\n", id, i))
 	}
 
-	svc := NewService(Config{Store: st, SelfHosted: false})
+	cappedPolicy := entitlements.PolicyFunc(func(_ context.Context, u entitlements.UserInfo) entitlements.Entitlement {
+		return entitlements.Entitlement{ChannelCap: 20, JobPriority: 2}
+	})
+	svc := NewService(Config{Store: st, Policy: cappedPolicy})
 	freeUser := store.User{ID: 1, Plan: "free", SelectedYear: 2013}
 
 	preview, err := svc.PreviewImport(context.Background(), freeUser, strings.NewReader(csvBuilder.String()))
@@ -196,20 +203,25 @@ func TestPreviewImportSmartEraMatchAndYearStats(t *testing.T) {
 		t.Fatalf("unexpected 2011 year stat: %+v", found2011)
 	}
 
-	// SelfHosted selects all 25 channels with cap=0.
-	shSvc := NewService(Config{Store: st, SelfHosted: true})
-	shPreview, err := shSvc.PreviewImport(context.Background(), freeUser, strings.NewReader(csvBuilder.String()))
+	// Default nil policy selects all 25 channels with cap=0.
+	unlimSvc := NewService(Config{Store: st})
+	unlimPreview, err := unlimSvc.PreviewImport(context.Background(), freeUser, strings.NewReader(csvBuilder.String()))
 	if err != nil {
-		t.Fatalf("SelfHosted PreviewImport failed: %v", err)
+		t.Fatalf("unlimited PreviewImport failed: %v", err)
 	}
-	if shPreview.Cap != 0 || shPreview.SelectedCount != 25 {
-		t.Fatalf("self-hosted preview = (cap=%d, selected=%d), want (0, 25)", shPreview.Cap, shPreview.SelectedCount)
+	if unlimPreview.Cap != 0 || unlimPreview.SelectedCount != 25 {
+		t.Fatalf("unlimited preview = (cap=%d, selected=%d), want (0, 25)", unlimPreview.Cap, unlimPreview.SelectedCount)
 	}
 }
 
 func TestHandlersMultipartJSONFormAndCapConflict(t *testing.T) {
 	st := newStubStore()
-	svc := NewService(Config{Store: st, SelfHosted: false})
+	svc := NewService(Config{
+		Store: st,
+		Policy: entitlements.PolicyFunc(func(context.Context, entitlements.UserInfo) entitlements.Entitlement {
+			return entitlements.Entitlement{ChannelCap: 20, JobPriority: 2, UpgradeURL: "/billing"}
+		}),
+	})
 	h := NewHandler(svc)
 
 	mux := http.NewServeMux()
@@ -300,5 +312,79 @@ func TestHandlersMultipartJSONFormAndCapConflict(t *testing.T) {
 	_, err = svc.ConfirmImport(context.Background(), user, []takeout.Channel{{ID: "bad"}})
 	if !errors.Is(err, ErrInvalidChannelID) {
 		t.Fatalf("ConfirmImport err = %v, want ErrInvalidChannelID", err)
+	}
+
+	// Verify Status propagates UpgradeURL from Policy.
+	statusRes, err := svc.Status(context.Background(), user)
+	if err != nil || statusRes.UpgradeURL != "/billing" || statusRes.Cap != 20 {
+		t.Fatalf("Status() = (%+v, %v), want Cap=20 UpgradeURL=/billing", statusRes, err)
+	}
+}
+
+func TestRateLimiterAndErrorChannelCooldown(t *testing.T) {
+	st := newStubStore()
+	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	svc := NewService(Config{
+		Store:                  st,
+		Now:                    func() time.Time { return now },
+		RateLimitWindow:        10 * time.Minute,
+		MaxSubscribesPerWindow: 2,
+		MaxImportsPerWindow:    1,
+	})
+	h := NewHandler(svc)
+	mux := http.NewServeMux()
+	h.RegisterRoutes(mux)
+
+	user := store.User{ID: 42, Email: "rate@example.com", SelectedYear: 2013}
+	withAuth := func(req *http.Request) *http.Request {
+		return req.WithContext(auth.WithUser(req.Context(), user))
+	}
+
+	idMissing := "UC_MISSING_0000000000001"
+	idRecentErr := "UC_RECENT_ERR_0000000001"
+	idStaleErr := "UC_STALE_ERR_00000000001"
+	st.subs[idMissing] = store.Channel{ID: idMissing, IndexStatus: "error", LastError: errChannelNotFound, UpdatedAt: now.Add(-48 * time.Hour)}
+	st.subs[idRecentErr] = store.Channel{ID: idRecentErr, IndexStatus: "error", LastError: "youtube 503", UpdatedAt: now.Add(-2 * time.Hour)}
+	st.subs[idStaleErr] = store.Channel{ID: idStaleErr, IndexStatus: "error", LastError: "youtube 503", UpdatedAt: now.Add(-25 * time.Hour)}
+
+	// 1. Missing and recent-error channels do not enqueue jobs.
+	if _, err := svc.Subscribe(context.Background(), user, idMissing, "Missing", ""); err != nil {
+		t.Fatalf("Subscribe idMissing: %v", err)
+	}
+	if _, err := svc.Subscribe(context.Background(), user, idRecentErr, "Recent", ""); err != nil {
+		t.Fatalf("Subscribe idRecentErr: %v", err)
+	}
+	if len(st.enqueuedJobs) != 0 {
+		t.Fatalf("expected 0 enqueued jobs for missing/recent error channels, got %v", st.enqueuedJobs)
+	}
+
+	// 2. Third subscribe within window triggers ErrRateLimited -> 429 Too Many Requests.
+	req := withAuth(httptest.NewRequest(http.MethodPost, "/subscriptions/subscribe", strings.NewReader(fmt.Sprintf(`{"channel_id":%q}`, idStaleErr))))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("3rd subscribe status = %d, want 429 (%s)", rec.Code, rec.Body.String())
+	}
+
+	// 3. Advancing past window restores allowance and stale error (>24h) re-enqueues.
+	now = now.Add(11 * time.Minute)
+	if _, err := svc.Subscribe(context.Background(), user, idStaleErr, "Stale", ""); err != nil {
+		t.Fatalf("Subscribe idStaleErr after window: %v", err)
+	}
+	if len(st.enqueuedJobs) != 1 || st.enqueuedJobs[0] != idStaleErr {
+		t.Fatalf("enqueuedJobs = %v, want [%s]", st.enqueuedJobs, idStaleErr)
+	}
+
+	// 4. Import rate limit returns 429 on 2nd import in window.
+	if _, err := svc.PreviewImport(context.Background(), user, strings.NewReader("Channel Id\n"+idStaleErr+"\n")); err != nil {
+		t.Fatalf("1st PreviewImport failed: %v", err)
+	}
+	impReq := withAuth(httptest.NewRequest(http.MethodPost, "/subscriptions/import/preview", strings.NewReader(`{"csv":"Channel Id\n`+idStaleErr+`\n"}`)))
+	impReq.Header.Set("Content-Type", "application/json")
+	impRec := httptest.NewRecorder()
+	mux.ServeHTTP(impRec, impReq)
+	if impRec.Code != http.StatusTooManyRequests {
+		t.Fatalf("2nd import preview status = %d, want 429", impRec.Code)
 	}
 }
