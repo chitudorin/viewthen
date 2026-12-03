@@ -23,7 +23,7 @@ Configuration is loaded from OS environment variables with an optional `.env` fi
    cp .env.example .env
    ```
 
-2. Start PostgreSQL, Mailpit (local SMTP testing UI on port `8025`), and the `app` service:
+2. Start PostgreSQL, Mailpit (local SMTP testing UI on port `8025`), and the `app`, `worker`, and `digest` services:
 
    ```sh
    docker compose up --build
@@ -32,24 +32,29 @@ Configuration is loaded from OS environment variables with an optional `.env` fi
 3. Verify the server health endpoint:
 
    ```sh
-   curl http://localhost:8080/healthz
+   curl http://127.0.0.1:8080/healthz
    ```
 
-## Self-Hosted Setup (`SELF_HOSTED=true`)
+## Self-Hosted Setup
 
-To run your own ViewThen instance:
+To run your own public or private ViewThen instance:
 
-1. Set `SELF_HOSTED=true` in your environment or `.env` file.
-2. Configure `APP_BASE_URL` to your public HTTPS URL (for example, `https://viewthen.example.com`). When `APP_BASE_URL` uses `https://`, secure cookies (`CookieSecure`) are enabled automatically.
-3. Set a strong random `SESSION_SECRET`, a PostgreSQL `DATABASE_URL`, and your `YOUTUBE_API_KEY`.
-4. Configure outbound email using either:
+1. Configure `APP_BASE_URL` to your public HTTPS URL (for example, `https://viewthen.example.com`). When `APP_BASE_URL` uses `https://`, secure cookies (`CookieSecure`) are enabled automatically.
+2. Set a strong random `SESSION_SECRET` (at least 32 characters), a PostgreSQL `DATABASE_URL`, and your `YOUTUBE_API_KEY`.
+3. Configure Google OAuth (`GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`) with `<APP_BASE_URL>/auth/google/callback` as the authorized redirect URI. Leave `DEV_LOGIN=false` (passwordless `/auth/dev-login` is restricted to loopback `APP_BASE_URL` hosts).
+4. Optionally set `MAX_USER_CHANNELS` (defaults to `0`, unlimited) to cap subscribed channels per user.
+5. Configure outbound email using either:
    - `MAIL_PROVIDER=smtp` with `MAIL_FROM`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, and `SMTP_PASS`, or
    - `MAIL_PROVIDER=ses` with `MAIL_FROM` and `AWS_REGION`.
-5. Optionally place Caddy in front of the `app` service using [`Caddyfile.example`](Caddyfile.example) as a starting point for automatic TLS and security headers.
+6. Optionally place Caddy in front of the `app` service using [`Caddyfile.example`](Caddyfile.example) as a starting point for automatic TLS and security headers.
+
+## Extending ViewThen (`app` Package)
+
+Downstream deployments can import `github.com/chitudorin/viewthen/app` and call `app.RunCLI` with custom `app.Hooks` to supply custom per-user `Policy` entitlements, database migrations, `/settings` panels, and authenticated or webhook HTTP routes without forking the core.
 
 ## Development
 
-Run the test suite and static checks locally (Go 1.24+):
+Run the test suite and static checks locally (Go 1.25+):
 
 ```sh
 go test -race -v ./...
