@@ -561,3 +561,77 @@ func TestWorkerStaggerSeedRefresh(t *testing.T) {
 		t.Fatalf("expected wide staggered spread across 25 buckets, got only %d distinct days", len(offsets))
 	}
 }
+
+func TestWorkerContinuesPastSingleJobError(t *testing.T) {
+	st := openTestIndexerStore(t)
+	ctx := context.Background()
+
+	httpClient := &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			switch r.URL.Path {
+			case "/youtube/v3/channels":
+				id := r.URL.Query().Get("id")
+				if id == "UC_FAIL_503" {
+					return mockJSONResponse(http.StatusServiceUnavailable, map[string]any{
+						"error": map[string]any{"message": "upstream unavailable"},
+					})
+				}
+				return mockJSONResponse(http.StatusOK, map[string]any{
+					"items": []map[string]any{{
+						"id":             id,
+						"snippet":        map[string]any{"title": "Good Channel", "publishedAt": "2018-01-01T00:00:00Z"},
+						"contentDetails": map[string]any{"relatedPlaylists": map[string]string{"uploads": "UU_GOOD"}},
+						"statistics":     map[string]any{"videoCount": "10"},
+					}},
+				})
+			default:
+				t.Fatalf("unexpected path %s", r.URL.Path)
+			}
+			return nil, nil
+		}),
+	}
+
+	for _, id := range []string{"UC_FAIL_503", "UC_GOOD_AFTER_ERR"} {
+		if _, err := st.UpsertChannel(ctx, store.Channel{ID: id, Title: id}); err != nil {
+			t.Fatalf("upsert %s: %v", id, err)
+		}
+	}
+	failJob, err := st.EnqueueIndexJob(ctx, "UC_FAIL_503", "backfill", 1, 2013)
+	if err != nil {
+		t.Fatalf("enqueue failJob: %v", err)
+	}
+	if _, err := st.EnqueueIndexJob(ctx, "UC_GOOD_AFTER_ERR", "backfill", 2, 2013); err != nil {
+		t.Fatalf("enqueue goodJob: %v", err)
+	}
+
+	yt := youtube.NewClient(youtube.Config{BaseURL: "https://mock.youtube.test/youtube/v3", APIKey: "yt-key", HTTPClient: httpClient})
+	w := NewWorker(WorkerConfig{
+		Store:            st,
+		YouTube:          yt,
+		MaxBackfillPages: 10,
+		DailyQuotaLimit:  100,
+		RetryDelay:       5 * time.Minute,
+	})
+
+	processed, err := w.RunOnce(ctx)
+	if err != nil {
+		t.Fatalf("RunOnce unexpected fatal error: %v", err)
+	}
+	if processed != 1 {
+		t.Fatalf("RunOnce processed = %d, want 1 (second job completed after first failed)", processed)
+	}
+
+	var status string
+	var attempts int
+	if err := st.Pool().QueryRow(ctx, `SELECT status, attempts FROM index_jobs WHERE id = $1`, failJob.ID).Scan(&status, &attempts); err != nil {
+		t.Fatalf("query failJob: %v", err)
+	}
+	if status != "queued" || attempts != 1 {
+		t.Fatalf("failJob = (status=%s, attempts=%d), want (queued, 1)", status, attempts)
+	}
+
+	chGood, err := st.GetChannel(ctx, "UC_GOOD_AFTER_ERR")
+	if err != nil || chGood.IndexStatus != "skipped_post_era" {
+		t.Fatalf("UC_GOOD_AFTER_ERR = (%+v, %v), want skipped_post_era", chGood, err)
+	}
+}

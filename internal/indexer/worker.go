@@ -49,12 +49,12 @@ type WorkerStore interface {
 
 // WorkerConfig configures a channel backfill Worker.
 type WorkerConfig struct {
-	Store            WorkerStore
-	YouTube          YouTubeClient
-	MaxBackfillPages int
-	MaxChannelVideos int
-	DailyQuotaLimit  int
-	StaleJobTimeout  time.Duration
+	Store              WorkerStore
+	YouTube            YouTubeClient
+	MaxBackfillPages   int
+	MaxChannelVideos   int
+	DailyQuotaLimit    int
+	StaleJobTimeout    time.Duration
 	MaxJobAttempts     int
 	RetryDelay         time.Duration
 	StaggerSeedRefresh bool
@@ -64,12 +64,12 @@ type WorkerConfig struct {
 
 // Worker claims and processes channel backfill jobs with atomic quota accounting.
 type Worker struct {
-	store   WorkerStore
-	yt      YouTubeClient
-	quota   *QuotaGuard
-	cfg     WorkerConfig
-	now     func() time.Time
-	logger  *slog.Logger
+	store  WorkerStore
+	yt     YouTubeClient
+	quota  *QuotaGuard
+	cfg    WorkerConfig
+	now    func() time.Time
+	logger *slog.Logger
 }
 
 // NewWorker constructs a Worker with safe defaults.
@@ -125,7 +125,11 @@ func (w *Worker) RunOnce(ctx context.Context) (int, error) {
 		}
 		didWork, err := w.ProcessNextJob(ctx)
 		if err != nil {
-			return processed, err
+			if errors.Is(err, ErrQuotaExhausted) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || !didWork {
+				return processed, err
+			}
+			w.logger.Error("index job failed; continuing queue", "err", err)
+			continue
 		}
 		if !didWork {
 			return processed, nil
@@ -145,9 +149,12 @@ func (w *Worker) ProcessNextJob(ctx context.Context) (bool, error) {
 		return false, fmt.Errorf("claim next index job: %w", err)
 	}
 
+	w.logger.Info("processing index job", "job_id", job.ID, "channel_id", job.ChannelID, "priority", job.Priority, "attempt", job.Attempts+1)
 	if err := w.processJob(ctx, job); err != nil {
+		w.logger.Warn("index job did not complete", "job_id", job.ID, "channel_id", job.ChannelID, "err", err)
 		return true, err
 	}
+	w.logger.Info("completed index job", "job_id", job.ID, "channel_id", job.ChannelID)
 	return true, nil
 }
 
@@ -167,6 +174,7 @@ func (w *Worker) processJob(ctx context.Context, job store.IndexJob) error {
 	}
 
 	if len(ytChannels) == 0 {
+		w.logger.Warn("channel not found on youtube", "channel_id", job.ChannelID)
 		if err := w.store.UpdateChannelIndexProgress(ctx, job.ChannelID, "error", job.NextPageToken, job.PagesFetched, nil, "channel not found on YouTube"); err != nil {
 			return err
 		}
@@ -222,6 +230,7 @@ func (w *Worker) processJob(ctx context.Context, job store.IndexJob) error {
 	if !ytCh.PublishedAt.IsZero() {
 		pubYear := ytCh.PublishedAt.UTC().Year()
 		if pubYear > int(job.TargetYear) || pubYear > timeproj.MaxYearFor(now) {
+			w.logger.Info("skipping post-era channel", "channel_id", job.ChannelID, "published_year", pubYear, "target_year", job.TargetYear)
 			if err := w.store.UpdateChannelIndexProgress(ctx, job.ChannelID, "skipped_post_era", "", 0, nil, ""); err != nil {
 				return err
 			}
@@ -231,6 +240,7 @@ func (w *Worker) processJob(ctx context.Context, job store.IndexJob) error {
 
 	// Mega-uploader skip: 0 playlistItems calls.
 	if ytCh.VideoCount > int64(w.cfg.MaxChannelVideos) {
+		w.logger.Info("skipping mega-uploader channel", "channel_id", job.ChannelID, "video_count", ytCh.VideoCount, "max", w.cfg.MaxChannelVideos)
 		if err := w.store.UpdateChannelIndexProgress(ctx, job.ChannelID, "skipped_mega", "", 0, nil, ""); err != nil {
 			return err
 		}
@@ -366,10 +376,12 @@ func (w *Worker) processJob(ctx context.Context, job store.IndexJob) error {
 
 func (w *Worker) handleQuotaExhausted(ctx context.Context, job store.IndexJob, nextPageToken string, pagesFetched int, quotaErr error) error {
 	if errors.Is(quotaErr, ErrQuotaExhausted) {
+		resetAt := w.quota.NextReset()
+		w.logger.Warn("youtube quota exhausted; requeuing job", "job_id", job.ID, "channel_id", job.ChannelID, "pages_fetched", pagesFetched, "run_after", resetAt)
 		if pagesFetched > 0 || nextPageToken != "" {
 			_ = w.store.UpdateChannelIndexProgress(ctx, job.ChannelID, "indexing", nextPageToken, pagesFetched, nil, "")
 		}
-		if _, err := w.store.RequeueJobForQuota(ctx, job.ID, nextPageToken, pagesFetched, w.quota.NextReset()); err != nil {
+		if _, err := w.store.RequeueJobForQuota(ctx, job.ID, nextPageToken, pagesFetched, resetAt); err != nil {
 			return err
 		}
 		return ErrQuotaExhausted
