@@ -86,6 +86,14 @@ func UnlimitedPolicy(defaultCap int) Policy {
 	})
 }
 
+// FooterLink represents an extra link rendered in the sidebar footer.
+type FooterLink struct {
+	Label    string
+	Href     string
+	Page     string
+	External bool
+}
+
 // RouteRegistrar provides extension helpers for mounting custom routes onto the ViewThen server.
 type RouteRegistrar struct {
 	AppMux          *http.ServeMux
@@ -93,6 +101,7 @@ type RouteRegistrar struct {
 	RequireAuth     func(http.Handler) http.Handler
 	UserFromRequest func(*http.Request) (UserInfo, bool)
 	CSRFToken       func(*http.Request) string
+	RenderPage      func(w http.ResponseWriter, r *http.Request, page, title string, bodyHTML template.HTML)
 	Pool            *pgxpool.Pool
 	UpdateUserPlan  func(ctx context.Context, userID int64, plan string) error
 	AppBaseURL      string
@@ -107,7 +116,10 @@ type Hooks struct {
 	RegisterRoutes func(r RouteRegistrar)
 	SettingsPanel  func(ctx context.Context, r *http.Request, user UserInfo) template.HTML
 	AboutHandler   http.Handler
+	PrivacyHandler http.Handler
 	TermsHandler   http.Handler
+	FooterLinks    []FooterLink
+	HeadExtraHTML  template.HTML
 }
 
 type workerOptions struct {
@@ -534,11 +546,12 @@ func newServeServer(cfg config.Config, pool *pgxpool.Pool, hooks Hooks) (*web.Se
 		}
 	}
 
-	var appRoutes func(mux *http.ServeMux, requireAuth func(http.Handler) http.Handler)
+	var appRoutes func(mux *http.ServeMux, requireAuth func(http.Handler) http.Handler, renderPage func(http.ResponseWriter, *http.Request, string, string, template.HTML))
 	var rootRoutes func(mux *http.ServeMux)
 	if hooks.RegisterRoutes != nil {
 		var capturedAppMux, capturedRootMux *http.ServeMux
 		var capturedRequireAuth func(http.Handler) http.Handler
+		var capturedRenderPage func(http.ResponseWriter, *http.Request, string, string, template.HTML)
 		registerOnceReady := func() {
 			if capturedAppMux == nil || capturedRootMux == nil {
 				return
@@ -557,7 +570,8 @@ func newServeServer(cfg config.Config, pool *pgxpool.Pool, hooks Hooks) (*web.Se
 				CSRFToken: func(r *http.Request) string {
 					return auth.CSRFToken(r, cfg.SessionSecret)
 				},
-				Pool: pool,
+				RenderPage: capturedRenderPage,
+				Pool:       pool,
 				UpdateUserPlan: func(ctx context.Context, userID int64, plan string) error {
 					_, err := st.UpdateUserPlan(ctx, userID, plan)
 					return err
@@ -566,14 +580,25 @@ func newServeServer(cfg config.Config, pool *pgxpool.Pool, hooks Hooks) (*web.Se
 				Logger:     logger,
 			})
 		}
-		appRoutes = func(mux *http.ServeMux, requireAuth func(http.Handler) http.Handler) {
+		appRoutes = func(mux *http.ServeMux, requireAuth func(http.Handler) http.Handler, renderPage func(http.ResponseWriter, *http.Request, string, string, template.HTML)) {
 			capturedAppMux = mux
 			capturedRequireAuth = requireAuth
+			capturedRenderPage = renderPage
 			registerOnceReady()
 		}
 		rootRoutes = func(mux *http.ServeMux) {
 			capturedRootMux = mux
 			registerOnceReady()
+		}
+	}
+
+	footerLinks := make([]web.FooterLink, len(hooks.FooterLinks))
+	for i, fl := range hooks.FooterLinks {
+		footerLinks[i] = web.FooterLink{
+			Label:    fl.Label,
+			Href:     fl.Href,
+			Page:     fl.Page,
+			External: fl.External,
 		}
 	}
 
@@ -596,7 +621,10 @@ func newServeServer(cfg config.Config, pool *pgxpool.Pool, hooks Hooks) (*web.Se
 		RegisterAppRoutes:  appRoutes,
 		RegisterRootRoutes: rootRoutes,
 		AboutHandler:       hooks.AboutHandler,
+		PrivacyHandler:     hooks.PrivacyHandler,
 		TermsHandler:       hooks.TermsHandler,
+		FooterLinks:        footerLinks,
+		HeadExtraHTML:      hooks.HeadExtraHTML,
 		GoogleOAuth:        auth.GoogleConfigFromAppConfig(cfg),
 		ReadinessCheck: func(checkCtx context.Context) error {
 			pingCtx, cancel := context.WithTimeout(checkCtx, 2*time.Second)

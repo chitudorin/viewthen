@@ -51,10 +51,13 @@ type ServerConfig struct {
 	Policy             entitlements.Policy
 	Logger             *slog.Logger
 	SettingsPanel      func(ctx context.Context, r *http.Request, user store.User) template.HTML
-	RegisterAppRoutes  func(mux *http.ServeMux, requireAuth func(http.Handler) http.Handler)
+	RegisterAppRoutes  func(mux *http.ServeMux, requireAuth func(http.Handler) http.Handler, renderPage func(http.ResponseWriter, *http.Request, string, string, template.HTML))
 	RegisterRootRoutes func(mux *http.ServeMux)
 	AboutHandler       http.Handler
+	PrivacyHandler     http.Handler
 	TermsHandler       http.Handler
+	FooterLinks        []FooterLink
+	HeadExtraHTML      template.HTML
 	GoogleOAuth        auth.GoogleOAuthConfig
 	Now                func() time.Time
 }
@@ -71,6 +74,8 @@ type Server struct {
 	policy          entitlements.Policy
 	logger          *slog.Logger
 	settingsPanel   func(ctx context.Context, r *http.Request, user store.User) template.HTML
+	footerLinks     []FooterLink
+	headExtraHTML   template.HTML
 	feedStore       FeedStore
 	discovery       *discovery.Service
 	templates       map[string]*template.Template
@@ -131,6 +136,8 @@ func NewServer(cfg ServerConfig) *Server {
 		policy:          cfg.Policy,
 		logger:          logger,
 		settingsPanel:   cfg.SettingsPanel,
+		footerLinks:     append([]FooterLink(nil), cfg.FooterLinks...),
+		headExtraHTML:   cfg.HeadExtraHTML,
 		feedStore:       feedStore,
 		discovery:       discSvc,
 		templates:       loadPageTemplates(),
@@ -157,7 +164,11 @@ func NewServer(cfg ServerConfig) *Server {
 	}
 	appMux.HandleFunc("GET /era", s.handleEraQueryRedirect)
 	appMux.HandleFunc("GET /era/{year}", s.handleEraRedirect)
-	appMux.HandleFunc("GET /privacy", s.handlePrivacyPage)
+	if cfg.PrivacyHandler != nil {
+		appMux.Handle("GET /privacy", cfg.PrivacyHandler)
+	} else {
+		appMux.HandleFunc("GET /privacy", s.handlePrivacyPage)
+	}
 	if cfg.TermsHandler != nil {
 		appMux.Handle("GET /terms", cfg.TermsHandler)
 	} else {
@@ -217,7 +228,7 @@ func NewServer(cfg ServerConfig) *Server {
 	}
 
 	if cfg.RegisterAppRoutes != nil {
-		cfg.RegisterAppRoutes(appMux, auth.RequireAuth)
+		cfg.RegisterAppRoutes(appMux, auth.RequireAuth, s.RenderCustomPage)
 	}
 
 	protectedApp := auth.LoadSessionWithLogger(cfg.Store, logger)(auth.CSRFMiddleware(cfg.SessionSecret, cfg.CookieSecure)(appMux))

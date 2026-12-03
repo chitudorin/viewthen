@@ -660,11 +660,23 @@ func TestOpenCoreExtensionHooksEndToEnd(t *testing.T) {
 		SettingsPanel: func(_ context.Context, _ *http.Request, u UserInfo) template.HTML {
 			return template.HTML(`<section id="billing-panel">Plan: ` + template.HTMLEscapeString(u.Plan) + `</section>`)
 		},
+		PrivacyHandler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("Commercial Privacy"))
+		}),
 		TermsHandler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write([]byte("Commercial Terms"))
 		}),
+		FooterLinks: []FooterLink{
+			{Label: "Pricing", Href: "/pricing", Page: "pricing"},
+			{Label: "Refunds", Href: "/refunds", Page: "refunds"},
+		},
+		HeadExtraHTML: template.HTML(`<meta name="x-cloud-head" content="enabled" />`),
 		RegisterRoutes: func(r RouteRegistrar) {
+			r.AppMux.HandleFunc("GET /pricing", func(w http.ResponseWriter, req *http.Request) {
+				r.RenderPage(w, req, "pricing", "Pricing — ViewThen", template.HTML(`<section class="yt-card"><h1>Pricing Hook</h1></section>`))
+			})
 			r.AppMux.Handle("POST /billing/checkout", r.RequireAuth(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 				u, ok := r.UserFromRequest(req)
 				if !ok {
@@ -715,7 +727,7 @@ func TestOpenCoreExtensionHooksEndToEnd(t *testing.T) {
 	}
 	baseURL := "http://" + ln.Addr().String()
 
-	// Custom /terms handler overrides built-in /terms.
+	// Custom /terms and /privacy handlers override built-in routes.
 	termsResp, err := client.Get(baseURL + "/terms")
 	if err != nil {
 		t.Fatalf("GET /terms: %v", err)
@@ -724,6 +736,35 @@ func TestOpenCoreExtensionHooksEndToEnd(t *testing.T) {
 	termsResp.Body.Close()
 	if string(termsBytes) != "Commercial Terms" {
 		t.Fatalf("GET /terms = %q, want Commercial Terms", string(termsBytes))
+	}
+
+	privResp, err := client.Get(baseURL + "/privacy")
+	if err != nil {
+		t.Fatalf("GET /privacy: %v", err)
+	}
+	privBytes, _ := io.ReadAll(privResp.Body)
+	privResp.Body.Close()
+	if string(privBytes) != "Commercial Privacy" {
+		t.Fatalf("GET /privacy = %q, want Commercial Privacy", string(privBytes))
+	}
+
+	// RenderPage renders custom /pricing inside layout with HeadExtraHTML and FooterLinks.
+	pricingResp, err := client.Get(baseURL + "/pricing")
+	if err != nil {
+		t.Fatalf("GET /pricing: %v", err)
+	}
+	pricingBytes, _ := io.ReadAll(pricingResp.Body)
+	pricingResp.Body.Close()
+	pricingBody := string(pricingBytes)
+	for _, want := range []string{
+		`<meta name="x-cloud-head" content="enabled" />`,
+		`href="/pricing" class="is-active"`,
+		`href="/refunds"`,
+		`<h1>Pricing Hook</h1>`,
+	} {
+		if !strings.Contains(pricingBody, want) {
+			t.Errorf("GET /pricing missing %q", want)
+		}
 	}
 
 	// CSRF-exempt webhook route on RootMux works without CSRF token.
