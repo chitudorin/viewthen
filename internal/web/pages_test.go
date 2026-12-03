@@ -16,6 +16,7 @@ import (
 	"github.com/chitudorin/viewthen/internal/entitlements"
 	"github.com/chitudorin/viewthen/internal/store"
 	"github.com/chitudorin/viewthen/internal/subscriptions"
+	"github.com/chitudorin/viewthen/internal/timeproj"
 )
 
 func testWebPlanPolicy() entitlements.Policy {
@@ -702,6 +703,33 @@ func TestEmbeddedAssetsZeroLeakScan(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatalf("walk embeddedAssets: %v", err)
+	}
+}
+
+func TestGroupFeedVideosFormatsPublishedDateInUserTimezone(t *testing.T) {
+	nyLoc := timeproj.ParseLocation("America/New_York")
+	projected := timeproj.ProjectDate(time.Date(2026, 12, 3, 20, 0, 0, 0, nyLoc), nyLoc, 2013)
+
+	// Published 2013-12-04 03:45 UTC = 2013-12-03 22:45 EST (still Dec 3 in America/New_York).
+	videos := []store.FeedVideo{
+		{
+			ID:           "late_est",
+			ChannelID:    "UCZYTClx2T1of7BRZ86-8fow",
+			ChannelTitle: "SciShow",
+			Title:        "Placebos & Nocebos",
+			PublishedAt:  time.Date(2013, 12, 4, 3, 45, 0, 0, time.UTC),
+		},
+	}
+
+	groups := groupFeedVideos(videos, "all", projected, nyLoc, "", "list")
+	if len(groups) != 1 {
+		t.Fatalf("len(groups) = %d, want 1", len(groups))
+	}
+	if groups[0].Label != "Today — Dec 3, 2013" {
+		t.Fatalf("group label = %q, want %q", groups[0].Label, "Today — Dec 3, 2013")
+	}
+	if got := groups[0].Videos[0].PublishedText; got != "Dec 3, 2013" {
+		t.Fatalf("PublishedText = %q, want %q", got, "Dec 3, 2013")
 	}
 }
 

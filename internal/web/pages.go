@@ -306,7 +306,7 @@ func (s *Server) handleLanding(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "failed to load trending videos", http.StatusInternalServerError)
 			return
 		}
-		cards := toVideoCards(videos, "")
+		cards := toVideoCards(videos, "", time.UTC)
 		if len(cards) > 0 {
 			c := cards[0]
 			heroMain = &c
@@ -731,7 +731,7 @@ func groupFeedVideos(videos []store.FeedVideo, filter string, projected timeproj
 	if filter == "watch-later" {
 		return []feedGroupView{{
 			Label:  "Watch Later",
-			Videos: toVideoCardsWithFilter(videos, filter, searchQuery, viewMode),
+			Videos: toVideoCardsWithFilter(videos, filter, searchQuery, viewMode, loc),
 		}}
 	}
 
@@ -740,7 +740,7 @@ func groupFeedVideos(videos []store.FeedVideo, filter string, projected timeproj
 
 	for _, v := range videos {
 		bucket := timeproj.BucketForProjectedDate(v.PublishedAt, projected, loc)
-		card := toVideoCard(v, buildSubsURL(filter, v.ChannelID, searchQuery, viewMode))
+		card := toVideoCard(v, buildSubsURL(filter, v.ChannelID, searchQuery, viewMode), loc)
 		if idx, ok := idxByKey[bucket.Key]; ok {
 			groups[idx].Videos = append(groups[idx].Videos, card)
 		} else {
@@ -754,23 +754,26 @@ func groupFeedVideos(videos []store.FeedVideo, filter string, projected timeproj
 	return groups
 }
 
-func toVideoCards(videos []store.FeedVideo, channelHref string) []videoCardView {
+func toVideoCards(videos []store.FeedVideo, channelHref string, loc *time.Location) []videoCardView {
 	out := make([]videoCardView, len(videos))
 	for i, v := range videos {
-		out[i] = toVideoCard(v, channelHref)
+		out[i] = toVideoCard(v, channelHref, loc)
 	}
 	return out
 }
 
-func toVideoCardsWithFilter(videos []store.FeedVideo, filter, searchQuery, viewMode string) []videoCardView {
+func toVideoCardsWithFilter(videos []store.FeedVideo, filter, searchQuery, viewMode string, loc *time.Location) []videoCardView {
 	out := make([]videoCardView, len(videos))
 	for i, v := range videos {
-		out[i] = toVideoCard(v, buildSubsURL(filter, v.ChannelID, searchQuery, viewMode))
+		out[i] = toVideoCard(v, buildSubsURL(filter, v.ChannelID, searchQuery, viewMode), loc)
 	}
 	return out
 }
 
-func toVideoCard(v store.FeedVideo, channelHref string) videoCardView {
+func toVideoCard(v store.FeedVideo, channelHref string, loc *time.Location) videoCardView {
+	if loc == nil {
+		loc = time.UTC
+	}
 	chTitle := v.ChannelTitle
 	if chTitle == "" {
 		chTitle = v.ChannelID
@@ -784,7 +787,7 @@ func toVideoCard(v store.FeedVideo, channelHref string) videoCardView {
 		ChannelFilterHref:   channelHref,
 		DurationText:        formatDuration(v.DurationSeconds),
 		ViewCountText:       formatViews(v.ViewCount),
-		PublishedText:       v.PublishedAt.UTC().Format("Jan 2, 2006"),
+		PublishedText:       v.PublishedAt.In(loc).Format("Jan 2, 2006"),
 		Watched:             v.Watched,
 		InWatchLater:        v.InWatchLater,
 	}
