@@ -2,6 +2,8 @@
 
 ViewThen (`viewthen.com`) is an open-source, self-hostable web application for following and organizing YouTube channel updates on your own terms, licensed under the GNU Affero General Public License v3.0 ([LICENSE](LICENSE)).
 
+https://github.com/user-attachments/assets/9aa54282-a1d8-4188-8463-c8aed9e603a6
+
 > **Disclaimer:** ViewThen is an independent project and is not affiliated with, endorsed by, or sponsored by YouTube or Google.
 
 ## Architecture Overview
