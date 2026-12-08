@@ -373,7 +373,7 @@ func TestRunnerIntegration_MailpitAndPostgres(t *testing.T) {
 	}
 	detail, rawMIME := fetchMailpitMessageDetail(t, mailpitAPI, proMsgs[0].ID)
 	for _, want := range []string{
-		`width="26" height="19"`,
+		`background-color:#cc181e;`,
 		`width="50%" valign="top"`,
 		`+ 1 video`,
 		`Also uploaded on Nov 24, 2013...`,

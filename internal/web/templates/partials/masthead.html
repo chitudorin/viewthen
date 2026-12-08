@@ -11,7 +11,7 @@
         <span class="guide-caret"></span>
       </button>
 
-      <a href="{{if .IsAuthenticated}}/subscriptions{{else}}/{{end}}" class="vt-logo-link" title="ViewThen">
+      <a href="{{if .IsAuthenticated}}/subscriptions{{else}}/{{end}}" class="vt-logo-link" title="ViewThen" aria-label="ViewThen">
         {{template "logo" .}}
       </a>
     </div>

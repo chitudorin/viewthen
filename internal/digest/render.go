@@ -271,22 +271,11 @@ const digestHTMLSource = `<!DOCTYPE html>
                   <td align="left" valign="middle">
                     <table role="presentation" cellpadding="0" cellspacing="0" border="0">
                       <tr>
-                        <td valign="middle" style="padding-right:7px;">
-                          <svg width="26" height="19" viewBox="0 0 36 26" aria-hidden="true" style="display:block;">
-                            <defs>
-                              <linearGradient id="vtDigestRed" x1="0" y1="0" x2="0" y2="1">
-                                <stop offset="0%" stop-color="#e62d26" />
-                                <stop offset="55%" stop-color="#cc181e" />
-                                <stop offset="100%" stop-color="#a61015" />
-                              </linearGradient>
-                            </defs>
-                            <path d="M35.2 4.1c-.4-1.6-1.7-2.8-3.3-3.2C29 0 18 0 18 0S7 0 4.1.9C2.5 1.3 1.2 2.5.8 4.1 0 7 0 13 0 13s0 6 .8 8.9c.4 1.6 1.7 2.8 3.3 3.2C7 26 18 26 18 26s11 0 13.9-.9c1.6-.4 2.9-1.6 3.3-3.2C36 19 36 13 36 13s0-6-.8-8.9z" fill="url(#vtDigestRed)" />
-                            <polygon points="17.2,8.0 9.6,13 17.2,18.0" fill="#ffffff" />
-                            <polygon points="26.0,8.0 18.4,13 26.0,18.0" fill="#ffffff" />
-                          </svg>
+                        <td valign="middle" style="padding-right:3px; font-family:'Arial Rounded MT Bold', 'Helvetica Rounded', Arial, Helvetica, sans-serif; font-size:19px; font-weight:bold; color:#222222; letter-spacing:-0.02em; line-height:1;">
+                          view
                         </td>
-                        <td valign="middle" style="font-family:Arial, Helvetica, sans-serif; font-size:19px; font-weight:bold; color:#222222; letter-spacing:-0.02em; line-height:1;">
-                          <span style="letter-spacing:-0.025em;">V</span>ie<span style="letter-spacing:-0.03em;">w</span>Then
+                        <td valign="middle" style="background-color:#cc181e; background-image:linear-gradient(180deg, #ee332c 0%, #cc181e 48%, #9e0e14 100%); border-radius:6px; padding:3px 7px 4px; font-family:'Arial Rounded MT Bold', 'Helvetica Rounded', Arial, Helvetica, sans-serif; font-size:19px; font-weight:bold; color:#ffffff; letter-spacing:-0.02em; line-height:1;">
+                          then
                         </td>
                       </tr>
                     </table>

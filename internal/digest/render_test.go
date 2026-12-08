@@ -210,8 +210,9 @@ func TestRenderDigest_2013HTMLTextAndEscaping(t *testing.T) {
 
 	// Option B header, 2-col table, pills (+ 1 video, + 2 videos), 3-col discovery, mqdefault.jpg, YouTube links.
 	checks := []string{
-		`width="26" height="19"`,
-		`<span style="letter-spacing:-0.025em;">V</span>ie<span style="letter-spacing:-0.03em;">w</span>Then`,
+		`background-color:#cc181e;`,
+		`view`,
+		`then`,
 		`Nov 24, 2013`,
 		`width="50%" valign="top"`,
 		`+ 1 video`,
