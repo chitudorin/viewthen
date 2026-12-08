@@ -1,4 +1,4 @@
-viewthen.com {
+viewthen.example.com {
 	encode zstd gzip
 
 	header {

@@ -424,7 +424,7 @@ func TestRunnerIntegration_MailpitAndPostgres(t *testing.T) {
 		t.Fatalf("free user Mailpit count in unlimited mode = %d, want 1", len(msgs))
 	}
 
-	// 6. HTTPHandler integration: preview, sample (+429 on 4th), GET/POST unsubscribe.
+	// 6. HTTPHandler integration: entitlement gating, preview, sample (+429 on 4th), GET/POST unsubscribe.
 	handler := NewHTTPHandler(HandlerConfig{
 		Store:         st,
 		Discovery:     discSvc,
@@ -434,17 +434,42 @@ func TestRunnerIntegration_MailpitAndPostgres(t *testing.T) {
 		Policy:        testDigestPlanPolicy(),
 		Now:           func() time.Time { return now },
 	})
+	unlimitedHandler := NewHTTPHandler(HandlerConfig{
+		Store:         st,
+		Discovery:     discSvc,
+		Mailer:        mailer,
+		AppBaseURL:    "https://viewthen.example.com",
+		SessionSecret: secret,
+		Now:           func() time.Time { return now },
+	})
+
+	// Non-entitled user is blocked from /digest/preview and /digest/sample under restricted policy.
+	deniedPreviewReq := httptest.NewRequest(http.MethodGet, "/digest/preview", nil)
+	deniedPreviewReq = deniedPreviewReq.WithContext(auth.WithUser(deniedPreviewReq.Context(), freeUser))
+	deniedPreviewRec := httptest.NewRecorder()
+	handler.HandlePreview(deniedPreviewRec, deniedPreviewReq)
+	if deniedPreviewRec.Code != http.StatusForbidden {
+		t.Fatalf("denied GET /digest/preview = %d, want 403", deniedPreviewRec.Code)
+	}
+	deniedSampleReq := httptest.NewRequest(http.MethodPost, "/digest/sample", nil)
+	deniedSampleReq.Header.Set("Accept", "application/json")
+	deniedSampleReq = deniedSampleReq.WithContext(auth.WithUser(deniedSampleReq.Context(), freeUser))
+	deniedSampleRec := httptest.NewRecorder()
+	handler.HandleSample(deniedSampleRec, deniedSampleReq)
+	if deniedSampleRec.Code != http.StatusForbidden {
+		t.Fatalf("denied POST /digest/sample = %d, want 403", deniedSampleRec.Code)
+	}
 
 	var impBefore int
 	if err := st.Pool().QueryRow(ctx, `SELECT COUNT(*) FROM discovery_impressions WHERE user_id = $1`, freeUser.ID).Scan(&impBefore); err != nil {
 		t.Fatalf("count impressions before preview: %v", err)
 	}
 
-	// GET /digest/preview (standalone & modal)
+	// GET /digest/preview (standalone & modal) under default unlimited policy
 	previewReq := httptest.NewRequest(http.MethodGet, "/digest/preview", nil)
 	previewReq = previewReq.WithContext(auth.WithUser(previewReq.Context(), freeUser))
 	previewRec := httptest.NewRecorder()
-	handler.HandlePreview(previewRec, previewReq)
+	unlimitedHandler.HandlePreview(previewRec, previewReq)
 	if previewRec.Code != http.StatusOK || !strings.Contains(previewRec.Body.String(), "Retro Tech Latest") {
 		t.Fatalf("GET /digest/preview = (%d, missing expected video)", previewRec.Code)
 	}
@@ -452,7 +477,7 @@ func TestRunnerIntegration_MailpitAndPostgres(t *testing.T) {
 	modalReq := httptest.NewRequest(http.MethodGet, "/digest/preview?modal=1", nil)
 	modalReq = modalReq.WithContext(auth.WithUser(modalReq.Context(), freeUser))
 	modalRec := httptest.NewRecorder()
-	handler.HandlePreview(modalRec, modalReq)
+	unlimitedHandler.HandlePreview(modalRec, modalReq)
 	if modalRec.Code != http.StatusOK || !strings.Contains(modalRec.Body.String(), `id="digest-send-sample-btn"`) {
 		t.Fatalf("GET /digest/preview?modal=1 = %d, missing send button", modalRec.Code)
 	}
@@ -472,7 +497,7 @@ func TestRunnerIntegration_MailpitAndPostgres(t *testing.T) {
 		sReq.Header.Set("Accept", "application/json")
 		sReq = sReq.WithContext(auth.WithUser(sReq.Context(), freeUser))
 		sRec := httptest.NewRecorder()
-		handler.HandleSample(sRec, sReq)
+		unlimitedHandler.HandleSample(sRec, sReq)
 		if sRec.Code != http.StatusOK {
 			t.Fatalf("POST /digest/sample #%d = %d (%s), want 200", i, sRec.Code, sRec.Body.String())
 		}
@@ -484,7 +509,7 @@ func TestRunnerIntegration_MailpitAndPostgres(t *testing.T) {
 	sReq4.Header.Set("Accept", "application/json")
 	sReq4 = sReq4.WithContext(auth.WithUser(sReq4.Context(), freeUser))
 	sRec4 := httptest.NewRecorder()
-	handler.HandleSample(sRec4, sReq4)
+	unlimitedHandler.HandleSample(sRec4, sReq4)
 	if sRec4.Code != http.StatusTooManyRequests {
 		t.Fatalf("4th POST /digest/sample = %d, want 429", sRec4.Code)
 	}

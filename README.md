@@ -19,11 +19,16 @@ Configuration is loaded from OS environment variables with an optional `.env` fi
 
 ## Quickstart (Docker Compose)
 
-1. Copy the example environment file and customize values as needed:
+1. Copy the example environment file and configure local settings:
 
    ```sh
    cp .env.example .env
    ```
+
+   Edit `.env` to:
+   - Replace `SESSION_SECRET` with a random 32+ character value (for example, `openssl rand -hex 32`).
+   - Set `DEV_LOGIN=true` for local passwordless sign-in at `/auth/dev-login` (or configure `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`).
+   - Add your `YOUTUBE_API_KEY` (required for `worker` and `prewarm`).
 
 2. Start PostgreSQL, Mailpit (local SMTP testing UI on port `8025`), and the `app`, `worker`, and `digest` services:
 
@@ -31,10 +36,22 @@ Configuration is loaded from OS environment variables with an optional `.env` fi
    docker compose up --build
    ```
 
-3. Verify the server health endpoint:
+   If you do not have a `YOUTUBE_API_KEY` yet and only want to run the web app locally, start without the ingestion worker:
+
+   ```sh
+   docker compose up --build postgres mailpit app digest
+   ```
+
+3. Verify the server health endpoint and open the app at `http://localhost:8080`:
 
    ```sh
    curl http://127.0.0.1:8080/healthz
+   ```
+
+4. Optionally seed curated classic channels for the landing and `/era/{year}` pages (requires `YOUTUBE_API_KEY`):
+
+   ```sh
+   docker compose run --rm app prewarm
    ```
 
 ## Self-Hosted Setup
@@ -48,7 +65,8 @@ To run your own public or private ViewThen instance:
 5. Configure outbound email using either:
    - `MAIL_PROVIDER=smtp` with `MAIL_FROM`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, and `SMTP_PASS`, or
    - `MAIL_PROVIDER=ses` with `MAIL_FROM` and `AWS_REGION`.
-6. Optionally place Caddy in front of the `app` service using [`Caddyfile.example`](Caddyfile.example) as a starting point for automatic TLS and security headers.
+6. Optionally run `viewthen prewarm` once to populate the curated classic channel catalog for the landing and `/era/{year}` pages.
+7. Optionally place Caddy in front of the `app` service using [`Caddyfile.example`](Caddyfile.example) as a starting point for automatic TLS and security headers.
 
 ## Extending ViewThen (`app` Package)
 
@@ -56,10 +74,11 @@ Downstream deployments can import `github.com/chitudorin/viewthen/app` and call 
 
 ## Development
 
-Run the test suite and static checks locally (Go 1.25+):
+Run the test suite and static checks locally (Go 1.25+, PostgreSQL 16+, and Mailpit for full integration tests):
 
 ```sh
-go test -race -v ./...
+TEST_DATABASE_URL=postgres://viewthen:viewthen@127.0.0.1:5432/viewthen_test?sslmode=disable \
+  go test -race -p 1 -v ./...
 go vet ./...
 go build ./cmd/viewthen
 ```

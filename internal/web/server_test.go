@@ -7,6 +7,7 @@ import (
 	"encoding/xml"
 	"errors"
 	"fmt"
+	"log/slog"
 	"mime/multipart"
 	"net"
 	"net/http"
@@ -1035,5 +1036,27 @@ func TestPrivateRSSFeedIntegration(t *testing.T) {
 	srv.Handler().ServeHTTP(prevNewRec, prevNewReq)
 	if prevNewRec.Code != http.StatusNotFound {
 		t.Fatalf("GET previous rotated URL after form rotation = %d, want 404", prevNewRec.Code)
+	}
+}
+
+func TestRequestLoggingRedactsRSSToken(t *testing.T) {
+	var logBuf bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+
+	srv := NewServer(ServerConfig{
+		Logger: logger,
+	})
+
+	secretToken := "supersecret9876543210abcdef"
+	req := httptest.NewRequest(http.MethodGet, "/rss/"+secretToken+".xml", nil)
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+
+	logged := logBuf.String()
+	if strings.Contains(logged, secretToken) {
+		t.Fatalf("request log leaked secret RSS token: %s", logged)
+	}
+	if !strings.Contains(logged, "path=/rss/[redacted]") {
+		t.Fatalf("request log missing redacted RSS path: %s", logged)
 	}
 }

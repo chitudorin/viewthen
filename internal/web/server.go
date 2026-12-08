@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/chitudorin/viewthen/internal/auth"
@@ -305,7 +306,7 @@ func requestLoggingMiddleware(logger *slog.Logger, next http.Handler) http.Handl
 		dur := time.Since(start)
 		attrs := []any{
 			"method", r.Method,
-			"path", r.URL.Path,
+			"path", redactLogPath(r.URL.Path),
 			"status", srw.status,
 			"duration_ms", dur.Milliseconds(),
 		}
@@ -318,6 +319,13 @@ func requestLoggingMiddleware(logger *slog.Logger, next http.Handler) http.Handl
 			logger.Info("http request", attrs...)
 		}
 	})
+}
+
+func redactLogPath(path string) string {
+	if strings.HasPrefix(path, "/rss/") && len(path) > len("/rss/") {
+		return "/rss/[redacted]"
+	}
+	return path
 }
 
 // Handler returns the root HTTP handler.
