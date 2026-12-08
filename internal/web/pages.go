@@ -80,7 +80,6 @@ type pageView struct {
 	DigestHourLabel   string
 	Years             []int
 	SelectedYear      int
-	ExplicitYear      bool
 	WatchLaterCount   int
 	WatchLaterTabHref string
 	Subscriptions     []subChannelView
@@ -266,28 +265,9 @@ func (s *Server) renderPage(w http.ResponseWriter, name string, data any, cacheP
 	_, _ = w.Write([]byte(buf.String()))
 }
 
-func (s *Server) handleLanding(w http.ResponseWriter, r *http.Request) {
-	if _, ok := auth.UserFromContext(r.Context()); ok {
-		http.Redirect(w, r, "/subscriptions", http.StatusSeeOther)
-		return
-	}
-
-	year := timeproj.DefaultYear
-	explicitYear := false
-	if rawYear := strings.TrimSpace(r.URL.Query().Get("year")); rawYear != "" {
-		if y, err := strconv.Atoi(rawYear); err == nil && timeproj.ValidYearAt(y, s.now()) {
-			year = y
-			explicitYear = true
-		}
-	}
-
-	title := "ViewThen — Relive YouTube from a past year"
-	if explicitYear {
-		title = fmt.Sprintf("Trending in %d — ViewThen", year)
-	}
-	pv := s.basePageView(r, "landing", title)
+func (s *Server) buildPublicYearData(r *http.Request, page, title string, year int) (landingData, error) {
+	pv := s.basePageView(r, page, title)
 	pv.SelectedYear = year
-	pv.ExplicitYear = explicitYear
 	loc := time.UTC
 	if pv.IsAuthenticated && pv.User.Timezone != "" {
 		loc = timeproj.ParseLocation(pv.User.Timezone)
@@ -302,9 +282,7 @@ func (s *Server) handleLanding(w http.ResponseWriter, r *http.Request) {
 	if s.feedStore != nil {
 		videos, err := s.feedStore.ListPublicTrendingVideos(r.Context(), projected, 16)
 		if err != nil {
-			s.logger.Error("load trending videos failed", "err", err)
-			http.Error(w, "failed to load trending videos", http.StatusInternalServerError)
-			return
+			return landingData{}, fmt.Errorf("load trending videos: %w", err)
 		}
 		cards := toVideoCards(videos, "", time.UTC)
 		if len(cards) > 0 {
@@ -324,39 +302,57 @@ func (s *Server) handleLanding(w http.ResponseWriter, r *http.Request) {
 
 		yearChannels, err := s.feedStore.ListActiveChannelsForYear(r.Context(), projected, 8)
 		if err != nil {
-			s.logger.Error("load active channels failed", "err", err)
-			http.Error(w, "failed to load channels", http.StatusInternalServerError)
-			return
+			return landingData{}, fmt.Errorf("load active channels: %w", err)
 		}
 		activeChannels = toActiveChannels(yearChannels, year)
 	}
 
-	data := landingData{
+	return landingData{
 		pageView:           pv,
 		ProjectedDateLabel: projected.DateLabel,
 		HeroMain:           heroMain,
 		HeroSide:           heroSide,
 		CarouselVideos:     carousel,
 		ActiveChannels:     activeChannels,
-	}
-	s.renderPage(w, "landing.html", data, pv.IsAuthenticated)
+	}, nil
 }
 
-func (s *Server) landingYearURL(r *http.Request, year int) string {
+func (s *Server) handleLanding(w http.ResponseWriter, r *http.Request) {
 	if _, ok := auth.UserFromContext(r.Context()); ok {
-		return "/subscriptions"
+		http.Redirect(w, r, "/subscriptions", http.StatusSeeOther)
+		return
 	}
-	return fmt.Sprintf("/?year=%d", year)
+
+	year := timeproj.DefaultYear
+	explicitYear := false
+	if rawYear := strings.TrimSpace(r.URL.Query().Get("year")); rawYear != "" {
+		if y, err := strconv.Atoi(rawYear); err == nil && timeproj.ValidYearAt(y, s.now()) {
+			year = y
+			explicitYear = true
+		}
+	}
+
+	title := "ViewThen — Relive YouTube from a past year"
+	if explicitYear {
+		title = fmt.Sprintf("Trending in %d — ViewThen", year)
+	}
+	data, err := s.buildPublicYearData(r, "landing", title, year)
+	if err != nil {
+		s.logger.Error("load landing page failed", "err", err)
+		http.Error(w, "failed to load trending videos", http.StatusInternalServerError)
+		return
+	}
+	s.renderPage(w, "landing.html", data, data.IsAuthenticated)
 }
 
 func (s *Server) handleEraQueryRedirect(w http.ResponseWriter, r *http.Request) {
+	if _, ok := auth.UserFromContext(r.Context()); ok {
+		http.Redirect(w, r, "/subscriptions", http.StatusSeeOther)
+		return
+	}
 	raw := strings.TrimSpace(r.URL.Query().Get("year"))
 	if raw == "" {
-		target := "/"
-		if _, ok := auth.UserFromContext(r.Context()); ok {
-			target = "/subscriptions"
-		}
-		http.Redirect(w, r, target, http.StatusSeeOther)
+		http.Redirect(w, r, "/", http.StatusSeeOther)
 		return
 	}
 	y, err := strconv.Atoi(raw)
@@ -364,16 +360,27 @@ func (s *Server) handleEraQueryRedirect(w http.ResponseWriter, r *http.Request) 
 		http.NotFound(w, r)
 		return
 	}
-	http.Redirect(w, r, s.landingYearURL(r, y), http.StatusSeeOther)
+	http.Redirect(w, r, fmt.Sprintf("/era/%d", y), http.StatusSeeOther)
 }
 
-func (s *Server) handleEraRedirect(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleEraPage(w http.ResponseWriter, r *http.Request) {
+	if _, ok := auth.UserFromContext(r.Context()); ok {
+		http.Redirect(w, r, "/subscriptions", http.StatusSeeOther)
+		return
+	}
 	y, err := strconv.Atoi(strings.TrimSpace(r.PathValue("year")))
 	if err != nil || !timeproj.ValidYearAt(y, s.now()) {
 		http.NotFound(w, r)
 		return
 	}
-	http.Redirect(w, r, s.landingYearURL(r, y), http.StatusSeeOther)
+	title := fmt.Sprintf("Trending in %d — ViewThen", y)
+	data, err := s.buildPublicYearData(r, "era", title, y)
+	if err != nil {
+		s.logger.Error("load era page failed", "year", y, "err", err)
+		http.Error(w, "failed to load trending videos", http.StatusInternalServerError)
+		return
+	}
+	s.renderPage(w, "era.html", data, data.IsAuthenticated)
 }
 
 func (s *Server) handleSubscriptionsPage(w http.ResponseWriter, r *http.Request) {

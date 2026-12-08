@@ -150,17 +150,6 @@
       return false;
     }
 
-    function syncGuideActive(year, explicit) {
-      var homeLink = document.querySelector('.js-guide-home');
-      if (homeLink) {
-        homeLink.classList.toggle('is-active', !explicit);
-      }
-      var yearLinks = document.querySelectorAll('.js-guide-year');
-      for (var i = 0; i < yearLinks.length; i++) {
-        yearLinks[i].classList.toggle('is-active', !!explicit && yearLinks[i].getAttribute('data-year') === String(year));
-      }
-    }
-
     function loadYear(year, pushHistory) {
       var targetURL = buildYearURL(year);
       var thisReq = ++reqID;
@@ -194,29 +183,14 @@
     }
 
     sel.addEventListener('change', function () {
-      syncGuideActive(sel.value, true);
       loadYear(sel.value, true);
-    });
-
-    document.addEventListener('click', function (e) {
-      if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
-      var link = e.target.closest('.js-guide-year');
-      if (!link) return;
-      var year = link.getAttribute('data-year');
-      if (!year || !hasYearOption(year)) return;
-      e.preventDefault();
-      sel.value = year;
-      syncGuideActive(year, true);
-      loadYear(year, true);
     });
 
     window.addEventListener('popstate', function () {
       var qYear = new URLSearchParams(window.location.search).get('year');
-      var explicit = !!qYear;
       var year = qYear || initialYear;
       if (!hasYearOption(year)) return;
       sel.value = year;
-      syncGuideActive(year, explicit);
       loadYear(year, false);
     });
   }

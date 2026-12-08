@@ -1,0 +1,106 @@
+{{define "guide"}}{{template "public_guide" .}}{{end}}
+
+{{define "content"}}
+<div class="content-columns" id="era-dynamic-columns">
+  <section class="primary-col yt-card">
+    <div id="era-trending-shelves">
+    <div class="feed-shelf featured-shelf">
+      <div class="shelf-header">
+        <div class="shelf-header-left">
+          <h1 class="shelf-title">Worldwide Trending &mdash; {{.ProjectedDateLabel}}</h1>
+        </div>
+      </div>
+
+      {{if .HeroMain}}
+      <div class="hero-grid">
+        <article class="hero-main-card">
+          <div class="yt-thumb-wrap">
+            <a class="yt-thumb-link" href="https://www.youtube.com/watch?v={{.HeroMain.ID}}" target="_blank" rel="noopener">
+              <img src="https://i.ytimg.com/vi/{{.HeroMain.ID}}/mqdefault.jpg" alt="{{.HeroMain.Title}}" referrerpolicy="no-referrer" />
+              {{if .HeroMain.DurationText}}<span class="yt-duration">{{.HeroMain.DurationText}}</span>{{end}}
+            </a>
+          </div>
+          <a class="yt-title-link" href="https://www.youtube.com/watch?v={{.HeroMain.ID}}" target="_blank" rel="noopener">{{.HeroMain.Title}}</a>
+          <div class="yt-meta-line">{{.HeroMain.ChannelTitle}}{{if .HeroMain.ViewCountText}} &middot; {{.HeroMain.ViewCountText}}{{end}}{{if .HeroMain.PublishedText}} &middot; {{.HeroMain.PublishedText}}{{end}}</div>
+        </article>
+
+        {{if .HeroSide}}
+        <div class="hero-side-grid">
+          {{range .HeroSide}}
+          <article class="hero-side-card">
+            <div class="yt-thumb-wrap">
+              <a class="yt-thumb-link" href="https://www.youtube.com/watch?v={{.ID}}" target="_blank" rel="noopener">
+                <img src="https://i.ytimg.com/vi/{{.ID}}/mqdefault.jpg" alt="{{.Title}}" referrerpolicy="no-referrer" />
+                {{if .DurationText}}<span class="yt-duration">{{.DurationText}}</span>{{end}}
+              </a>
+            </div>
+            <a class="yt-title-link" href="https://www.youtube.com/watch?v={{.ID}}" target="_blank" rel="noopener">{{.Title}}</a>
+            <div class="yt-meta-line">{{.ChannelTitle}}{{if .ViewCountText}} &middot; {{.ViewCountText}}{{end}}{{if .PublishedText}} &middot; {{.PublishedText}}{{end}}</div>
+          </article>
+          {{end}}
+        </div>
+        {{end}}
+      </div>
+      {{else}}
+      <div class="empty-feed-box">
+        <h3>No trending videos cached for {{.SelectedYear}} yet</h3>
+        <p>Run the prewarm command or sign in and import your subscriptions to populate your feed.</p>
+      </div>
+      {{end}}
+    </div>
+
+    {{if .CarouselVideos}}
+    <div class="feed-shelf">
+      <div class="shelf-header">
+        <div class="shelf-header-left">
+          <h2 class="shelf-title">More from this week in {{.SelectedYear}}</h2>
+        </div>
+      </div>
+      <div class="shelf-carousel-wrap">
+        <button type="button" class="shelf-nav-btn shelf-nav-prev" aria-label="Scroll left">&lsaquo;</button>
+        <div class="shelf-track">
+          {{range .CarouselVideos}}
+          <article class="shelf-video-card">
+            <div class="yt-thumb-wrap">
+              <a class="yt-thumb-link" href="https://www.youtube.com/watch?v={{.ID}}" target="_blank" rel="noopener">
+                <img src="https://i.ytimg.com/vi/{{.ID}}/mqdefault.jpg" alt="{{.Title}}" referrerpolicy="no-referrer" />
+                {{if .DurationText}}<span class="yt-duration">{{.DurationText}}</span>{{end}}
+              </a>
+            </div>
+            <a class="yt-title-link" href="https://www.youtube.com/watch?v={{.ID}}" target="_blank" rel="noopener">{{.Title}}</a>
+            <div class="yt-meta-line">{{.ChannelTitle}}</div>
+            <div class="yt-meta-line">{{if .ViewCountText}}{{.ViewCountText}}{{end}}{{if .PublishedText}} &middot; {{.PublishedText}}{{end}}</div>
+          </article>
+          {{end}}
+        </div>
+        <button type="button" class="shelf-nav-btn shelf-nav-next" aria-label="Scroll right">&rsaquo;</button>
+      </div>
+    </div>
+    {{end}}
+    </div>
+  </section>
+
+  <aside class="secondary-col" aria-label="Active channels in {{.SelectedYear}}">
+    <div class="yt-card side-card">
+      <div class="side-card-header">
+        <h3>Active in {{.SelectedYear}}</h3>
+      </div>
+      {{if .ActiveChannels}}
+      <ul class="rec-channels-list">
+        {{range .ActiveChannels}}
+        <li class="rec-channel-row">
+          {{if .ThumbnailURL}}<img class="rec-channel-avatar" src="{{.ThumbnailURL}}" alt="" loading="lazy" referrerpolicy="no-referrer" />{{end}}
+          <div class="rec-channel-info">
+            <a class="rec-channel-name" href="https://www.youtube.com/channel/{{.ID}}" target="_blank" rel="noopener">{{.Title}}</a>
+            {{if .MetaText}}<div class="rec-channel-reason">{{.MetaText}}</div>{{end}}
+          </div>
+        </li>
+        {{end}}
+      </ul>
+      {{else}}
+      <p class="side-sub-note" style="margin:0;">No channels cached for {{.SelectedYear}} yet.</p>
+      {{end}}
+    </div>
+  </aside>
+</div>
+{{end}}

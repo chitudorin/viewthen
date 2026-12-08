@@ -5,7 +5,7 @@
 <div class="guide-section">
   <ul class="guide-list">
     <li>
-      <a href="/" class="guide-item js-guide-home{{if and (eq .Page "landing") (not .ExplicitYear)}} is-active{{end}}">
+      <a href="/" class="guide-item js-guide-home{{if eq .Page "landing"}} is-active{{end}}">
         <span class="guide-icon">
           <svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path d="M8 1.5L1 7.5h2v6.5h4v-4h2v4h4V7.5h2L8 1.5z" fill="currentColor"/></svg>
         </span>
@@ -28,7 +28,7 @@
   <ul class="guide-list">
     {{range .Years}}
     <li>
-      <a href="/?year={{.}}" class="guide-item js-guide-year{{if and (eq $.Page "landing") (eq . $.SelectedYear) $.ExplicitYear}} is-active{{end}}" data-year="{{.}}">
+      <a href="/era/{{.}}" class="guide-item js-guide-year{{if and (eq $.Page "era") (eq . $.SelectedYear)}} is-active{{end}}" data-year="{{.}}">
         <span class="guide-icon">
           <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M8 2a6 6 0 100 12A6 6 0 008 2zm.6 2.8v3.4l2.4 1.4-.6 1L7.4 8.9V4.8h1.2z" fill="currentColor"/></svg>
         </span>

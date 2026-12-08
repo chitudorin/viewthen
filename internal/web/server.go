@@ -163,7 +163,7 @@ func NewServer(cfg ServerConfig) *Server {
 		appMux.HandleFunc("GET /about", s.handleAboutPage)
 	}
 	appMux.HandleFunc("GET /era", s.handleEraQueryRedirect)
-	appMux.HandleFunc("GET /era/{year}", s.handleEraRedirect)
+	appMux.HandleFunc("GET /era/{year}", s.handleEraPage)
 	if cfg.PrivacyHandler != nil {
 		appMux.Handle("GET /privacy", cfg.PrivacyHandler)
 	} else {

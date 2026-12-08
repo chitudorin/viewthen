@@ -92,9 +92,12 @@ func TestPublicPagesAssetsAndEraValidation(t *testing.T) {
 		contains []string
 	}{
 		{"/", []string{"Relive YouTube from", ">Sign in</a>", "Classic Science", "2013 Hero &lt;script&gt;alert(&#39;xss&#39;)&lt;/script&gt;", "Not affiliated with YouTube.", "landing-dynamic-columns", "Active in 2013", "1 video in 2013"}},
-		{"/?year=2013", []string{"Trending in 2013", "vid2013_hero", "https://i.ytimg.com/vi/vid2013_hero/mqdefault.jpg", "landing-dynamic-columns", "Active in 2013"}},
-		{"/?year=2012", []string{"Trending in 2012", "2012 Classic Video", "Active in 2012", "1 video in 2012"}},
-		{"/?year=2025", []string{"Trending in 2025", "No trending videos cached for 2025 yet", "Active in 2025", "No channels cached for 2025 yet."}},
+		{"/?year=2013", []string{"Relive YouTube from", "Trending in 2013", "vid2013_hero", "https://i.ytimg.com/vi/vid2013_hero/mqdefault.jpg", "landing-dynamic-columns", "Active in 2013"}},
+		{"/?year=2012", []string{"Relive YouTube from", "Trending in 2012", "2012 Classic Video", "Active in 2012", "1 video in 2012"}},
+		{"/?year=2025", []string{"Relive YouTube from", "Trending in 2025", "No trending videos cached for 2025 yet", "Active in 2025", "No channels cached for 2025 yet."}},
+		{"/era/2013", []string{"Trending in 2013", "vid2013_hero", "https://i.ytimg.com/vi/vid2013_hero/mqdefault.jpg", "era-dynamic-columns", "Active in 2013", "1 video in 2013"}},
+		{"/era/2012", []string{"Trending in 2012", "2012 Classic Video", "era-dynamic-columns", "Active in 2012", "1 video in 2012"}},
+		{"/era/2025", []string{"Trending in 2025", "No trending videos cached for 2025 yet", "era-dynamic-columns", "Active in 2025", "No channels cached for 2025 yet."}},
 		{"/about", []string{"About ViewThen", "How it works", "subscriptions.csv", "AGPLv3"}},
 		{"/privacy", []string{"Privacy Policy", "https://policies.google.com/privacy", "https://www.youtube.com/t/terms"}},
 		{"/terms", []string{"Terms of Service", "AGPLv3", "https://www.youtube.com/t/terms"}},
@@ -123,7 +126,7 @@ func TestPublicPagesAssetsAndEraValidation(t *testing.T) {
 				t.Errorf("GET %s missing %q", tc.path, want)
 			}
 		}
-		for _, wantGuide := range []string{"/static/guide-init.js", "guide-toggle-btn", `id="guide"`, `id="guide-footer"`, `href="/about"`, `href="/privacy"`, `href="/terms"`, "https://www.youtube.com/t/terms", "SUBSCRIPTIONS", "BROWSE YEARS", "js-guide-year", `href="/?year=2013"`} {
+		for _, wantGuide := range []string{"/static/guide-init.js", "guide-toggle-btn", `id="guide"`, `id="guide-footer"`, `href="/about"`, `href="/privacy"`, `href="/terms"`, "https://www.youtube.com/t/terms", "SUBSCRIPTIONS", "BROWSE YEARS", "js-guide-year", `href="/era/2013"`} {
 			if !strings.Contains(body, wantGuide) {
 				t.Errorf("GET %s missing %q", tc.path, wantGuide)
 			}
@@ -134,21 +137,33 @@ func TestPublicPagesAssetsAndEraValidation(t *testing.T) {
 		if guideStart == -1 || guideEnd == -1 || footerPos <= guideStart || footerPos >= guideEnd {
 			t.Errorf("GET %s expected id=\"guide-footer\" inside <aside id=\"guide\">", tc.path)
 		}
-		for _, unwanted := range []string{`id="yt-footer"`, `<span class="guide-label">About</span>`, `href="/pricing"`, "hero-start-cta", "cat-dot", "POPULAR CHANNELS", `href="/era/`, `href="#pricing"`, `href="#landing-trending-shelves"`, "subscribers"} {
+		for _, unwanted := range []string{`id="yt-footer"`, `<span class="guide-label">About</span>`, `href="/pricing"`, "hero-start-cta", "cat-dot", "POPULAR CHANNELS", `href="/?year=`, `href="#pricing"`, `href="#landing-trending-shelves"`, "subscribers"} {
 			if strings.Contains(body, unwanted) {
 				t.Errorf("GET %s should not contain %q when logged out", tc.path, unwanted)
 			}
 		}
-		if tc.path == "/?year=2012" {
-			if !strings.Contains(body, `class="guide-item js-guide-year is-active" data-year="2012"`) {
-				t.Errorf("GET /?year=2012 expected 2012 year guide link to be active")
+		if tc.path == "/" || strings.HasPrefix(tc.path, "/?year=") {
+			if !strings.Contains(body, `class="guide-item js-guide-home is-active"`) {
+				t.Errorf("GET %s expected Home guide link to stay active on landing page", tc.path)
 			}
-			if strings.Contains(body, `class="guide-item js-guide-home is-active"`) {
-				t.Errorf("GET /?year=2012 expected Home guide link not to be active")
+			if strings.Contains(body, `class="guide-item js-guide-year is-active"`) {
+				t.Errorf("GET %s expected no Browse Years link to be active on landing page", tc.path)
 			}
 		}
-		if tc.path == "/?year=2025" && strings.Contains(body, "Classic Science") {
-			t.Errorf("GET /?year=2025 should not show 2012/2013 channel Classic Science")
+		if strings.HasPrefix(tc.path, "/era/") {
+			wantYear := strings.TrimPrefix(tc.path, "/era/")
+			if strings.Contains(body, "Relive YouTube from") || strings.Contains(body, "landing-year-select") {
+				t.Errorf("GET %s should render a non-landing page without the landing hero dropdown", tc.path)
+			}
+			if !strings.Contains(body, `class="guide-item js-guide-year is-active" data-year="`+wantYear+`"`) {
+				t.Errorf("GET %s expected %s year guide link to be active", tc.path, wantYear)
+			}
+			if strings.Contains(body, `class="guide-item js-guide-home is-active"`) {
+				t.Errorf("GET %s expected Home guide link not to be active", tc.path)
+			}
+		}
+		if (tc.path == "/?year=2025" || tc.path == "/era/2025") && strings.Contains(body, "Classic Science") {
+			t.Errorf("GET %s should not show 2012/2013 channel Classic Science", tc.path)
 		}
 		assertNoForbiddenStrings(t, "GET "+tc.path, body)
 	}
@@ -169,16 +184,13 @@ func TestPublicPagesAssetsAndEraValidation(t *testing.T) {
 		t.Fatalf("GET /static/guide-init.js = (%d, %q), want 200 with vt_guide_open", guideInitRec.Code, guideInitRec.Body.String())
 	}
 
-	// 2. /era and /era/{year} redirect 303 to / or /?year=YYYY; invalid year returns 404.
+	// 2. /era redirects 303 to / or /era/YYYY; invalid year returns 404.
 	for _, tc := range []struct {
 		path string
 		want string
 	}{
 		{"/era", "/"},
-		{"/era?year=2012", "/?year=2012"},
-		{"/era/2013", "/?year=2013"},
-		{"/era/2012", "/?year=2012"},
-		{"/era/2025", "/?year=2025"},
+		{"/era?year=2012", "/era/2012"},
 	} {
 		eraRedirReq := httptest.NewRequest(http.MethodGet, tc.path, nil)
 		eraRedirRec := httptest.NewRecorder()
